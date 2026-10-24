@@ -8,6 +8,10 @@ clang = "23.1.4"
 CC = "clang"
 AR = "ar"
 
+# Load secrets from the local .env file (TWIG_TOKEN, OPENCODE_API_KEY, ...).
+[env._]
+file = ".env"
+
 [tasks.fmt]
 description = "Format the workspace"
 run = "cargo fmt --all"
@@ -35,6 +39,11 @@ depends = ["fmt-check", "lint", "test"]
 [tasks.run]
 description = "Run any (pass args after --)"
 run = "cargo run -p any --"
+
+[tasks.install]
+description = "Build and install the any binary into ~/.cargo/bin"
+depends = ["build"]
+run = "cargo install --path crates/any --locked --force"
 
 [tasks.e2e]
 description = "Two devices and a leader on localhost: sync, ownership, delete"

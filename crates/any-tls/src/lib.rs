@@ -113,15 +113,15 @@ unsafe extern "C" {
     fn br_sslio_read(ioc: *mut BrSslioContext, dst: *mut u8, len: usize) -> i32;
     fn br_sslio_write_all(ioc: *mut BrSslioContext, src: *const u8, len: usize) -> i32;
     fn br_sslio_flush(ioc: *mut BrSslioContext) -> i32;
-    fn br_ssl_engine_last_error(cc: *mut BrSslClientContext) -> i32;
+    fn any_br_ssl_engine_last_error(cc: *mut BrSslClientContext) -> i32;
     fn br_x509_decoder_init(
         ctx: *mut core::ffi::c_void,
         append_dn: Option<extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_void, usize)>,
         append_dn_ctx: *mut core::ffi::c_void,
     );
     fn br_x509_decoder_push(ctx: *mut core::ffi::c_void, data: *const u8, len: usize);
-    fn br_x509_decoder_get_pkey(ctx: *mut core::ffi::c_void) -> *mut BrX509Pkey;
-    fn br_x509_decoder_last_error(ctx: *mut core::ffi::c_void) -> i32;
+    fn any_br_x509_decoder_get_pkey(ctx: *mut core::ffi::c_void) -> *mut BrX509Pkey;
+    fn any_br_x509_decoder_last_error(ctx: *mut core::ffi::c_void) -> i32;
 }
 
 pub struct TlsStream {
@@ -260,7 +260,7 @@ unsafe { br_sslio_read(&raw mut *self.ioc, buf.as_mut_ptr(), buf.len()) };
             let err = // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
-unsafe { br_ssl_engine_last_error(&raw mut *self.client) };
+unsafe { any_br_ssl_engine_last_error(&raw mut *self.client) };
             if err == 0 {
                 Ok(0)
             } else {
@@ -284,7 +284,7 @@ unsafe { br_sslio_write_all(&raw mut *self.ioc, buf.as_ptr(), buf.len()) };
             let err = // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
-unsafe { br_ssl_engine_last_error(&raw mut *self.client) };
+unsafe { any_br_ssl_engine_last_error(&raw mut *self.client) };
             if err == 0 {
                 Ok(buf.len())
             } else {
@@ -305,7 +305,7 @@ unsafe { br_sslio_flush(&raw mut *self.ioc) };
             let err = // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
-unsafe { br_ssl_engine_last_error(&raw mut *self.client) };
+unsafe { any_br_ssl_engine_last_error(&raw mut *self.client) };
             if err == 0 {
                 Ok(())
             } else {
@@ -464,7 +464,7 @@ fn decode_cert(der: &[u8]) -> Option<OwnedAnchor> {
     let err = // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
-unsafe { br_x509_decoder_last_error(ctx) };
+unsafe { any_br_x509_decoder_last_error(ctx) };
     if err != 0 {
         // SAFETY: FFI invariants.
         // SAFETY: FFI invariants.
@@ -478,7 +478,7 @@ unsafe { br_x509_decoder_last_error(ctx) };
     let pkey_ptr = // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
 // SAFETY: FFI invariants.
-unsafe { br_x509_decoder_get_pkey(ctx) };
+unsafe { any_br_x509_decoder_get_pkey(ctx) };
     if pkey_ptr.is_null() {
         // SAFETY: FFI invariants.
         // SAFETY: FFI invariants.

@@ -40,6 +40,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         objects.push(object);
     }
 
+    // Compile a small shim exposing BearSSL's inline helpers as real symbols.
+    let shim_src = manifest_dir.join("src").join("shim.c");
+    let shim_obj = object_dir.join("shim.o");
+    run(Command::new(&cc)
+        .arg("-O2")
+        .arg("-fPIC")
+        .arg("-c")
+        .arg("-I")
+        .arg(&include)
+        .arg("-I")
+        .arg(&include_src)
+        .arg(&shim_src)
+        .arg("-o")
+        .arg(&shim_obj))?;
+    objects.push(shim_obj);
+
     let archive = out_dir.join("libbearssl.a");
     let mut args = vec!["crs".to_owned(), archive.to_string_lossy().into_owned()];
     for object in &objects {
