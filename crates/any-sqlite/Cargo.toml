@@ -1,0 +1,12 @@
+[package]
+name = "any-sqlite"
+description = "The only crate that talks to SQLite's C API. Wraps the vendored amalgamation in a small safe API."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+links = "sqlite3"
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "any-client"
+description = "Client for the local service API over the unix socket."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+any-core = { path = "../any-core" }
+any-protocol = { path = "../any-protocol" }
+
+[lints]
+workspace = true

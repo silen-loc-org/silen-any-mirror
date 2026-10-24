@@ -1,0 +1,17 @@
+[package]
+name = "any-service"
+description = "Thread operations for one device: create, list, delete. Later: the local API and leader sync."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+any-config = { path = "../any-config" }
+any-core = { path = "../any-core" }
+any-protocol = { path = "../any-protocol" }
+any-store = { path = "../any-store" }
+any-workspace = { path = "../any-workspace" }
+
+[lints]
+workspace = true

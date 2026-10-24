@@ -1,0 +1,14 @@
+[package]
+name = "any-store"
+description = "SQLite-backed storage for the device and the leader. Schema, migrations, outbox."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+any-core = { path = "../any-core" }
+any-sqlite = { path = "../any-sqlite" }
+
+[lints]
+workspace = true

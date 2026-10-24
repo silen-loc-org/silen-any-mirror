@@ -1,0 +1,10 @@
+[package]
+name = "any-config"
+description = "Runtime configuration: environment variables, $ANY_HOME/config, and defaults."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

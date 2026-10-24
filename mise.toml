@@ -1,0 +1,35 @@
+[tools]
+rust = "1.97"
+
+[tasks.fmt]
+description = "Format the workspace"
+run = "cargo fmt --all"
+
+[tasks.fmt-check]
+description = "Check formatting without changing files"
+run = "cargo fmt --all -- --check"
+
+[tasks.build]
+description = "Build every crate"
+run = "cargo build --workspace"
+
+[tasks.test]
+description = "Run every test"
+run = "cargo test --workspace"
+
+[tasks.lint]
+description = "Strict clippy: warnings are errors"
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks.check]
+description = "Everything CI runs: format, lint, test"
+depends = ["fmt-check", "lint", "test"]
+
+[tasks.run]
+description = "Run any (pass args after --)"
+run = "cargo run -p any --"
+
+[tasks.e2e]
+description = "Two devices and a leader on localhost: sync, ownership, delete"
+depends = ["build"]
+run = "scripts/e2e-sync.sh"

@@ -1,0 +1,23 @@
+[package]
+name = "any"
+description = "One command to run coding threads on every device, synced from a leader."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+any-client = { path = "../any-client" }
+any-config = { path = "../any-config" }
+any-core = { path = "../any-core" }
+any-service = { path = "../any-service" }
+any-store = { path = "../any-store" }
+any-tty = { path = "../any-tty" }
+any-tui = { path = "../any-tui" }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "any"
+path = "src/main.rs"
