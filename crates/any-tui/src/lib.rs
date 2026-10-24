@@ -5,7 +5,7 @@
 //! string from [`render`].
 #![forbid(unsafe_code)]
 
-use any_core::Thread;
+use any_core::{Thread, ThreadStatus};
 
 const LIST_MIN_WIDTH: usize = 20;
 const LIST_MAX_WIDTH: usize = 48;
@@ -14,7 +14,7 @@ const HEADER_LINES: usize = 1;
 const FOOTER_LINES: usize = 2;
 const MIN_WIDTH: usize = 40;
 const MIN_HEIGHT: usize = 8;
-const BROWSE_HELP: &str = "j/k move  n new  d delete  s sync  r refresh  q quit";
+const BROWSE_HELP: &str = "j/k move  n new  R retry  d delete  s sync  r refresh  q quit";
 const NEW_HELP: &str = "enter create  esc cancel";
 const EMPTY_HINT: &str = "no threads yet. press n to create one.";
 
@@ -39,6 +39,8 @@ pub struct App {
     selected: usize,
     status: String,
     mode: Mode,
+    remote: String,
+    owners: Vec<(String, String)>,
 }
 
 impl App {
@@ -50,7 +52,15 @@ impl App {
             selected: 0,
             status: String::new(),
             mode: Mode::Browse,
+            remote: String::new(),
+            owners: Vec::new(),
         }
+    }
+
+    /// Sets the leader summary shown in the header, and the names of known devices as `(id, name)`.
+    pub fn set_remote(&mut self, remote: impl Into<String>, owners: Vec<(String, String)>) {
+        self.remote = remote.into();
+        self.owners = owners;
     }
 
     /// Returns the threads in display order.
@@ -140,6 +150,11 @@ pub enum Action {
     },
     /// Sync with the leader, then reload.
     Sync,
+    /// Clone a failed thread again, then reload.
+    Retry {
+        /// Thread id.
+        id: String,
+    },
 }
 
 /// Decodes the bytes from one terminal read into keys, in order.
@@ -155,6 +170,32 @@ pub fn parse_keys(bytes: &[u8]) -> Vec<Key> {
         index += used.max(1);
     }
     keys
+}
+
+/// Like [`parse_keys`], for input that arrives in pieces. A multi-byte character cut at the end of
+/// `bytes` is kept in `pending` and decoded with the next piece, so it is not lost.
+#[must_use]
+pub fn parse_keys_buffered(pending: &mut Vec<u8>, bytes: &[u8]) -> Vec<Key> {
+    pending.extend_from_slice(bytes);
+    let keep = incomplete_tail_len(pending);
+    let complete = pending.len() - keep;
+    let keys = parse_keys(pending.get(..complete).unwrap_or_default());
+    pending.drain(..complete);
+    keys
+}
+
+/// How many bytes at the end of `bytes` start a character that is not finished yet.
+fn incomplete_tail_len(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(3) {
+        let Some(&byte) = bytes.get(bytes.len() - back) else {
+            break;
+        };
+        if (0x80..0xc0).contains(&byte) {
+            continue;
+        }
+        return if utf8_len(byte) > back { back } else { 0 };
+    }
+    0
 }
 
 fn parse_one(rest: &[u8]) -> (Key, usize) {
@@ -215,6 +256,19 @@ fn browse_key(app: &mut App, key: Key) -> Action {
         Key::Char('q') | Key::Interrupt => Action::Quit,
         Key::Char('r') => Action::Refresh,
         Key::Char('s') => Action::Sync,
+        Key::Char('R') => match app.selected() {
+            Some(thread) if thread.status == ThreadStatus::Failed => Action::Retry {
+                id: thread.id.as_str().to_owned(),
+            },
+            Some(_) => {
+                app.set_status("only a failed thread can be retried");
+                Action::None
+            }
+            None => {
+                app.set_status("no thread selected");
+                Action::None
+            }
+        },
         Key::Char('n') => {
             app.mode = Mode::NewThread {
                 repo: String::new(),
@@ -293,10 +347,7 @@ pub fn render(app: &App, width: u16, height: u16) -> String {
     let list = list_lines(app);
     let detail = detail_lines(app);
     let mut lines = Vec::with_capacity(height);
-    lines.push(fit(
-        &format!("any — {} thread(s)", app.threads().len()),
-        width,
-    ));
+    lines.push(fit(&header_line(app), width));
     for row in 0..body_height {
         let left = list.get(row).map_or("", String::as_str);
         let right = detail.get(row).map_or("", String::as_str);
@@ -309,6 +360,22 @@ pub fn render(app: &App, width: u16, height: u16) -> String {
     lines.push(fit(&prompt_line(app), width));
     lines.push(fit(app.status(), width));
     lines.join("\r\n")
+}
+
+fn header_line(app: &App) -> String {
+    let count = format!("any — {} thread(s)", app.threads().len());
+    if app.remote.is_empty() {
+        count
+    } else {
+        format!("{count} — {}", app.remote)
+    }
+}
+
+fn owner_label(app: &App, owner: &str) -> String {
+    app.owners
+        .iter()
+        .find(|(id, _)| id == owner)
+        .map_or_else(|| owner.to_owned(), |(_, name)| name.clone())
 }
 
 fn prompt_line(app: &App) -> String {
@@ -342,7 +409,7 @@ fn detail_lines(app: &App) -> Vec<String> {
         format!("status  {}", thread.status.as_str()),
         format!("repo    {}", thread.repo),
         format!("clone   {}", thread.clone_path),
-        format!("owner   {}", thread.owner),
+        format!("owner   {}", owner_label(app, thread.owner.as_str())),
     ]
 }
 
@@ -534,5 +601,43 @@ mod tests {
     fn empty_list_shows_a_hint() {
         let frame = render(&App::new(Vec::new()), 100, 10);
         assert!(frame.contains("press n to create one"));
+    }
+
+    #[test]
+    fn a_character_split_across_reads_is_not_lost() {
+        let bytes = "é!".as_bytes();
+        let mut pending = Vec::new();
+        assert_eq!(super::parse_keys_buffered(&mut pending, &bytes[..1]), []);
+        assert_eq!(
+            super::parse_keys_buffered(&mut pending, &bytes[1..]),
+            [Key::Char('é'), Key::Char('!')]
+        );
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn capital_r_retries_only_a_failed_thread() -> TestResult {
+        let mut failed = thread("broken", 'a')?;
+        failed.status = ThreadStatus::Failed;
+        let mut app = App::new(vec![thread("fine", 'b')?, failed]);
+        assert_eq!(handle_key(&mut app, Key::Char('R')), Action::None);
+        assert!(app.status().contains("only a failed thread"));
+        handle_key(&mut app, Key::Down);
+        assert_eq!(
+            handle_key(&mut app, Key::Char('R')),
+            Action::Retry { id: "a".repeat(32) }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn owner_shows_the_device_name_when_known() -> TestResult {
+        let mut app = App::new(vec![thread("one", 'a')?]);
+        assert!(render(&app, 100, 12).contains(&format!("owner   {}", "d".repeat(32))));
+        app.set_remote("synced 3s ago", vec![("d".repeat(32), "laptop".to_owned())]);
+        let frame = render(&app, 100, 12);
+        assert!(frame.contains("owner   laptop"), "frame was:\n{frame}");
+        assert!(frame.contains("synced 3s ago"));
+        Ok(())
     }
 }

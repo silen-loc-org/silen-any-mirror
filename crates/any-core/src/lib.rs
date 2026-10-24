@@ -5,8 +5,14 @@ use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::{self, Read};
 
+pub mod digest;
+
+pub use digest::{sha256, sha256_hex};
+
 const ID_BYTES: usize = 16;
 const ID_HEX_LEN: usize = ID_BYTES * 2;
+/// Bytes of randomness in a device key.
+pub const KEY_BYTES: usize = 32;
 
 /// Returned when text is not a valid identifier or status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +49,7 @@ macro_rules! hex_id {
             ///
             /// Returns an error if the random source cannot be read.
             pub fn generate() -> io::Result<Self> {
-                random_hex().map(Self)
+                random_hex(ID_BYTES).map(Self)
             }
 
             /// Parses an id from its text form.
@@ -83,9 +89,11 @@ hex_id!(
 /// Where a thread is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadStatus {
+    /// The clone is being made. The thread cannot be used or deleted yet.
+    Cloning,
     /// The clone exists and the thread can be used.
     Ready,
-    /// Creating the clone failed. The thread stays visible so it can be deleted.
+    /// Creating the clone failed. The thread stays visible so it can be retried or deleted.
     Failed,
 }
 
@@ -94,6 +102,7 @@ impl ThreadStatus {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Cloning => "cloning",
             Self::Ready => "ready",
             Self::Failed => "failed",
         }
@@ -103,9 +112,10 @@ impl ThreadStatus {
     ///
     /// # Errors
     ///
-    /// Returns an error for any text other than `ready` or `failed`.
+    /// Returns an error for any text other than `cloning`, `ready`, or `failed`.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         match text {
+            "cloning" => Ok(Self::Cloning),
             "ready" => Ok(Self::Ready),
             "failed" => Ok(Self::Failed),
             other => Err(ParseError::new(format!("unknown thread status `{other}`"))),
@@ -143,14 +153,37 @@ pub fn default_title(repo: &str) -> String {
         .to_owned()
 }
 
-fn random_hex() -> io::Result<String> {
-    let mut bytes = [0_u8; ID_BYTES];
+/// Returns `len` random bytes from `/dev/urandom`, as 2 × `len` lowercase hex characters.
+///
+/// # Errors
+///
+/// Returns an error if the random source cannot be read.
+pub fn random_hex(len: usize) -> io::Result<String> {
+    let mut bytes = vec![0_u8; len];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let mut hex = String::with_capacity(ID_HEX_LEN);
+    let mut hex = String::with_capacity(len * 2);
     for byte in bytes {
         write!(hex, "{byte:02x}").ok();
     }
     Ok(hex)
+}
+
+/// Returns a new random device key: [`KEY_BYTES`] random bytes as hex.
+///
+/// # Errors
+///
+/// Returns an error if the random source cannot be read.
+pub fn generate_key() -> io::Result<String> {
+    random_hex(KEY_BYTES)
+}
+
+/// Returns true if `text` is a device key: 64 lowercase hex characters.
+#[must_use]
+pub fn is_key(text: &str) -> bool {
+    text.len() == KEY_BYTES * 2
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn validate_hex(text: &str) -> Result<(), ParseError> {
@@ -197,7 +230,11 @@ mod tests {
 
     #[test]
     fn status_roundtrips_through_text() -> Result<(), ParseError> {
-        for status in [ThreadStatus::Ready, ThreadStatus::Failed] {
+        for status in [
+            ThreadStatus::Cloning,
+            ThreadStatus::Ready,
+            ThreadStatus::Failed,
+        ] {
             assert_eq!(ThreadStatus::parse(status.as_str())?, status);
         }
         assert!(ThreadStatus::parse("nope").is_err());

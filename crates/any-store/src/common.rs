@@ -39,6 +39,31 @@ pub fn migrate(conn: &Connection, ddl: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Applies each step in `steps` that is newer than the database's version, in order.
+/// Each step runs in its own transaction, and the version is set to the step's number.
+///
+/// # Errors
+///
+/// Returns an error if the version cannot be read or a step fails to apply.
+pub fn migrate_steps(conn: &Connection, steps: &[&str]) -> Result<(), StoreError> {
+    let rows = conn.query("PRAGMA user_version", &[])?;
+    let version = match rows.first() {
+        Some(row) => row.int(0)?,
+        None => 0,
+    };
+    for (number, ddl) in steps.iter().enumerate() {
+        let number = i64::try_from(number + 1).unwrap_or(i64::MAX);
+        if number <= version {
+            continue;
+        }
+        conn.transaction(|tx| -> Result<(), SqlError> {
+            tx.execute_batch(ddl)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {number}"))
+        })?;
+    }
+    Ok(())
+}
+
 /// Values for [`UPSERT_THREAD`] and for the change tables, in column order.
 #[must_use]
 pub fn thread_values(thread: &Thread) -> Vec<Value> {

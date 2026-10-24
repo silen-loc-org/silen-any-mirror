@@ -11,6 +11,7 @@ any-config = { path = "../any-config" }
 any-core = { path = "../any-core" }
 any-protocol = { path = "../any-protocol" }
 any-store = { path = "../any-store" }
+any-tty = { path = "../any-tty" }
 any-workspace = { path = "../any-workspace" }
 
 [lints]

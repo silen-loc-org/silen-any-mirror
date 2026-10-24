@@ -7,6 +7,7 @@
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 
+pub mod status;
 pub mod sync;
 pub mod thread;
 
@@ -158,6 +159,23 @@ impl Response {
 ///
 /// Returns an error for I/O failures, malformed requests, or messages over the size limits.
 pub fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>, ProtocolError> {
+    let Some((mut request, length)) = read_head(reader)? else {
+        return Ok(None);
+    };
+    request.body = read_body(reader, length)?;
+    Ok(Some(request))
+}
+
+/// Reads the request line and headers only.
+///
+/// Returns the request with an empty body, and the body length the headers declare. The body is
+/// still unread, so the caller can refuse the request before spending memory on it, then call
+/// [`read_body`]. Returns `None` if the peer closed the stream before sending anything.
+///
+/// # Errors
+///
+/// Returns an error for I/O failures, malformed requests, or a head over the size limit.
+pub fn read_head(reader: &mut impl BufRead) -> Result<Option<(Request, usize)>, ProtocolError> {
     let mut head = reader.by_ref().take(MAX_HEADER_BYTES);
     let mut line = String::new();
     if head.read_line(&mut line)? == 0 {
@@ -166,14 +184,26 @@ pub fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>, Protoc
     let (method, path) = parse_request_line(line.trim_end())?;
     let headers = read_headers(&mut head)?;
     let length = content_length(&headers)?.unwrap_or(0);
+    Ok(Some((
+        Request {
+            method,
+            path,
+            headers,
+            body: Vec::new(),
+        },
+        length,
+    )))
+}
+
+/// Reads exactly `length` body bytes after a head from [`read_head`].
+///
+/// # Errors
+///
+/// Returns an error if the stream fails or ends early.
+pub fn read_body(reader: &mut impl BufRead, length: usize) -> Result<Vec<u8>, ProtocolError> {
     let mut body = vec![0_u8; length];
     reader.read_exact(&mut body)?;
-    Ok(Some(Request {
-        method,
-        path,
-        headers,
-        body,
-    }))
+    Ok(body)
 }
 
 /// Writes one request, with `Connection: close` and a `Content-Length`.

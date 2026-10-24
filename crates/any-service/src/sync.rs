@@ -3,12 +3,16 @@ use std::fmt;
 use std::io::{self, Write};
 use std::net::TcpStream;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use any_config::{Config, ConfigError};
+use any_core::DeviceId;
 use any_protocol::sync::{parse_ack, parse_sequenced_line, sequenced_line};
 use any_protocol::{Method, ProtocolError, Request, Response, round_trip};
 use any_store::{DeviceStore, StoreError};
+
+use crate::leader::parse_devices;
+use crate::{LAST_SYNC_ERROR, LAST_SYNC_OK, SYNC_GATE, locked};
 
 const PAGE: i64 = 500;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -90,10 +94,32 @@ pub fn sync_once(
     leader: &str,
     api_key: &str,
 ) -> Result<SyncReport, SyncError> {
+    let result = sync_steps(store, leader, api_key);
+    match &result {
+        Ok(_) => {
+            store.set_state(LAST_SYNC_OK, &unix_now().to_string()).ok();
+            store.set_state(LAST_SYNC_ERROR, "").ok();
+        }
+        Err(err) => {
+            store.set_state(LAST_SYNC_ERROR, &err.to_string()).ok();
+        }
+    }
+    result
+}
+
+fn sync_steps(store: &DeviceStore, leader: &str, api_key: &str) -> Result<SyncReport, SyncError> {
     let address = leader_address(leader)?;
-    let pushed = push_outbox(store, &address, api_key)?;
-    let pulled = pull_changes(store, &address, api_key)?;
+    let device = store.device_id()?;
+    let pushed = push_outbox(store, &address, &device, api_key)?;
+    let pulled = pull_changes(store, &address, &device, api_key)?;
+    refresh_names(store, &address, &device, api_key)?;
     Ok(SyncReport { pushed, pulled })
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(0))
 }
 
 /// Syncs every `interval` on a background thread, using its own database connection.
@@ -110,19 +136,24 @@ pub fn spawn_sync_loop(config: Config, interval: Duration) {
 }
 
 fn sync_tick(config: &Config) -> Result<(), SyncError> {
-    let (Some(leader), Some(api_key)) = (config.leader()?, config.api_key()) else {
+    let _gate = locked(&SYNC_GATE);
+    let (Some(leader), Some(api_key)) = (config.leader()?, config.api_key()?) else {
         return Ok(());
     };
     let store = DeviceStore::open(&config.database_path())?;
-    sync_once(&store, &leader, api_key).map(|_| ())
+    sync_once(&store, &leader, &api_key).map(|_| ())
 }
 
 fn log(message: &str) {
     writeln!(io::stderr().lock(), "any: {message}").ok();
 }
 
-fn push_outbox(store: &DeviceStore, address: &str, api_key: &str) -> Result<usize, SyncError> {
-    let device = store.device_id()?;
+fn push_outbox(
+    store: &DeviceStore,
+    address: &str,
+    device: &DeviceId,
+    api_key: &str,
+) -> Result<usize, SyncError> {
     let mut total = 0;
     loop {
         let rows = store.outbox_after(0, PAGE)?;
@@ -133,9 +164,8 @@ fn push_outbox(store: &DeviceStore, address: &str, api_key: &str) -> Result<usiz
             .iter()
             .map(|row| sequenced_line(row.seq, &row.thread))
             .collect();
-        let request = Request::new(Method::Post, "/v1/push", body.join("\n").into_bytes())
-            .with_header("x-device-id", device.as_str());
-        let response = call(address, api_key, &request)?;
+        let request = Request::new(Method::Post, "/v1/push", body.join("\n").into_bytes());
+        let response = call(address, api_key, device, &request)?;
         let (acked, _rejected) =
             parse_ack(response.text().trim_end()).map_err(SyncError::Protocol)?;
         if acked < last.seq {
@@ -146,7 +176,12 @@ fn push_outbox(store: &DeviceStore, address: &str, api_key: &str) -> Result<usiz
     }
 }
 
-fn pull_changes(store: &DeviceStore, address: &str, api_key: &str) -> Result<usize, SyncError> {
+fn pull_changes(
+    store: &DeviceStore,
+    address: &str,
+    device: &DeviceId,
+    api_key: &str,
+) -> Result<usize, SyncError> {
     let mut cursor = store.pull_cursor()?;
     let mut applied = 0;
     loop {
@@ -154,6 +189,7 @@ fn pull_changes(store: &DeviceStore, address: &str, api_key: &str) -> Result<usi
         let response = call(
             address,
             api_key,
+            device,
             &Request::new(Method::Get, path, Vec::new()),
         )?;
         let text = response.text();
@@ -172,7 +208,29 @@ fn pull_changes(store: &DeviceStore, address: &str, api_key: &str) -> Result<usi
     }
 }
 
-fn call(address: &str, api_key: &str, request: &Request) -> Result<Response, SyncError> {
+fn refresh_names(
+    store: &DeviceStore,
+    address: &str,
+    device: &DeviceId,
+    api_key: &str,
+) -> Result<(), SyncError> {
+    let response = call(
+        address,
+        api_key,
+        device,
+        &Request::new(Method::Get, "/v1/devices", Vec::new()),
+    )?;
+    let devices = parse_devices(&response.text()).map_err(SyncError::Protocol)?;
+    store.replace_devices(&devices)?;
+    Ok(())
+}
+
+fn call(
+    address: &str,
+    api_key: &str,
+    device: &DeviceId,
+    request: &Request,
+) -> Result<Response, SyncError> {
     let mut stream = TcpStream::connect(address).map_err(SyncError::Connect)?;
     stream
         .set_read_timeout(Some(IO_TIMEOUT))
@@ -182,7 +240,8 @@ fn call(address: &str, api_key: &str, request: &Request) -> Result<Response, Syn
         .map_err(SyncError::Connect)?;
     let authorized = request
         .clone()
-        .with_header("authorization", format!("Bearer {api_key}"));
+        .with_header("authorization", format!("Bearer {api_key}"))
+        .with_header("x-device-id", device.as_str());
     let response = round_trip(&mut stream, &authorized).map_err(SyncError::Protocol)?;
     if (200..300).contains(&response.status) {
         Ok(response)

@@ -1,5 +1,12 @@
 [tools]
 rust = "1.97"
+clang = "23.1.4"
+
+[env]
+# The C compiler and archiver for the vendored SQLite (crates/any-sqlite/build.rs).
+# Pinned here so every machine builds with the same toolchain.
+CC = "clang"
+AR = "ar"
 
 [tasks.fmt]
 description = "Format the workspace"

@@ -13,6 +13,8 @@ pub enum StoreError {
     Parse(ParseError),
     /// Generating an identifier failed.
     Io(io::Error),
+    /// The operation is not allowed in the current state. The message says why.
+    Refused(String),
 }
 
 impl fmt::Display for StoreError {
@@ -21,6 +23,7 @@ impl fmt::Display for StoreError {
             Self::Sql(err) => write!(f, "{err}"),
             Self::Parse(err) => write!(f, "stored value is invalid: {err}"),
             Self::Io(err) => write!(f, "{err}"),
+            Self::Refused(reason) => f.write_str(reason),
         }
     }
 }

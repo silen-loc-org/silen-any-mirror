@@ -1,14 +1,27 @@
-//! Raw terminal mode and window size for the TUI.
+//! Raw terminal mode, window size, and the SIGTERM flag for the service.
 //!
-//! This is the only crate that calls termios and ioctl. The struct layout and
-//! constants match Linux with glibc (`x86_64` and `aarch64`).
+//! This is the only crate that calls termios, ioctl, and signal. The struct layout and
+//! constants match Linux with glibc (`x86_64` and `aarch64`), and the crate refuses to build
+//! anywhere else, so a different libc cannot corrupt memory silently.
 #![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+compile_error!("any-tty supports only Linux with glibc on x86_64 and aarch64");
 
 use std::ffi::{c_int, c_ulong};
 use std::io;
 use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const NCCS: usize = 32;
+const SIGTERM: c_int = 15;
+const SIG_ERR: usize = usize::MAX;
+
+static TERMINATE: AtomicBool = AtomicBool::new(false);
 const ICANON: u32 = 0o2;
 const ECHO: u32 = 0o10;
 const ECHONL: u32 = 0o100;
@@ -47,6 +60,36 @@ unsafe extern "C" {
     fn tcgetattr(fd: c_int, termios: *mut Termios) -> c_int;
     fn tcsetattr(fd: c_int, optional_actions: c_int, termios: *const Termios) -> c_int;
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    fn signal(signum: c_int, handler: usize) -> usize;
+}
+
+/// Makes SIGTERM set a flag instead of ending the process. Check it with [`terminate_requested`].
+///
+/// # Errors
+///
+/// Returns an error if the operating system refuses the handler.
+pub fn install_terminate_handler() -> io::Result<()> {
+    let handler: extern "C" fn(c_int) = on_terminate;
+    let handler = handler as usize;
+    // SAFETY: `handler` is the address of `on_terminate`, an `extern "C"` function that only
+    // stores to an atomic flag, which is async-signal-safe. `signal` replaces the disposition
+    // of SIGTERM and returns the previous one, or SIG_ERR on failure.
+    let previous = unsafe { signal(SIGTERM, handler) };
+    if previous == SIG_ERR {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// True once SIGTERM has arrived after [`install_terminate_handler`].
+#[must_use]
+pub fn terminate_requested() -> bool {
+    TERMINATE.load(Ordering::SeqCst)
+}
+
+extern "C" fn on_terminate(_signal: c_int) {
+    TERMINATE.store(true, Ordering::SeqCst);
 }
 
 /// Puts a terminal into raw mode. Dropping it restores the original settings.

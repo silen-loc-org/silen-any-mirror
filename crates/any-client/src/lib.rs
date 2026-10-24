@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use any_core::Thread;
+use any_protocol::status::Status;
 use any_protocol::thread::thread_from_record;
 use any_protocol::{Method, ProtocolError, Request, Response, encode_record, round_trip};
 
@@ -100,6 +101,27 @@ impl LocalClient {
         let path = format!("/v1/threads/{id}");
         let response = self.call(&Request::new(Method::Delete, path, Vec::new()))?;
         thread_from_record(&response.text()).map_err(ClientError::Protocol)
+    }
+
+    /// Starts the clone of a failed thread again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the service cannot be reached, or the thread is not failed or the clone fails again.
+    pub fn retry_thread(&self, id: &str) -> Result<Thread, ClientError> {
+        let path = format!("/v1/threads/{id}/retry");
+        let response = self.call(&Request::new(Method::Post, path, Vec::new()))?;
+        thread_from_record(&response.text()).map_err(ClientError::Protocol)
+    }
+
+    /// Returns the leader, last sync, and known device names.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the service cannot be reached or the answer is malformed.
+    pub fn status(&self) -> Result<Status, ClientError> {
+        let response = self.call(&Request::new(Method::Get, "/v1/status", Vec::new()))?;
+        Status::parse(&response.text()).map_err(ClientError::Protocol)
     }
 
     /// Syncs with the leader now. Returns the service's one-line summary.

@@ -4,8 +4,19 @@ use std::path::Path;
 use any_core::{DeviceId, Thread, ThreadId};
 use any_sqlite::{Connection, Value};
 
-use crate::common::{THREAD_COLUMNS, UPSERT_THREAD, migrate, thread_from_row, thread_values};
+use crate::common::{THREAD_COLUMNS, UPSERT_THREAD, migrate_steps, thread_from_row, thread_values};
 use crate::error::StoreError;
+
+const DEVICE_SCHEMA_V2: &str = "
+CREATE TABLE device_names (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+";
+
+const DEVICE_SCHEMA_V3: &str = "
+ALTER TABLE device_names ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
+";
 
 const DEVICE_SCHEMA_V1: &str = "
 CREATE TABLE threads (
@@ -63,8 +74,105 @@ impl DeviceStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
-        migrate(&conn, DEVICE_SCHEMA_V1)?;
+        migrate_steps(
+            &conn,
+            &[DEVICE_SCHEMA_V1, DEVICE_SCHEMA_V2, DEVICE_SCHEMA_V3],
+        )?;
         Ok(Self { conn })
+    }
+
+    /// Replaces this device's id with `id`, as set by `any auth`. The id can only change
+    /// before the device has any threads or queued changes, because those belong to the old id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Refused`] if the device already has threads or queued changes.
+    pub fn adopt_device_id(&self, id: &DeviceId) -> Result<(), StoreError> {
+        let rows = self.conn.query(
+            "SELECT (SELECT COUNT(*) FROM threads) + (SELECT COUNT(*) FROM outbox)",
+            &[],
+        )?;
+        let used = match rows.first() {
+            Some(row) => row.int(0)?,
+            None => 0,
+        };
+        if used > 0 {
+            return Err(StoreError::Refused(
+                "this device already has threads or queued changes, so its id cannot change"
+                    .to_owned(),
+            ));
+        }
+        self.conn.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            &[DEVICE_ID_KEY.into(), id.as_str().into()],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the table of known devices with `devices`, as `(id, name, last seen)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the write fails. The old table stays in place in that case.
+    pub fn replace_devices(&self, devices: &[(DeviceId, String, i64)]) -> Result<(), StoreError> {
+        self.conn.transaction(|tx| {
+            tx.execute("DELETE FROM device_names", &[])?;
+            for (id, name, last_seen) in devices {
+                tx.execute(
+                    "INSERT INTO device_names (id, name, last_seen) VALUES (?1, ?2, ?3)",
+                    &[
+                        id.as_str().into(),
+                        name.as_str().into(),
+                        (*last_seen).into(),
+                    ],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Returns every known device as `(id, name, last seen)`, sorted by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or a stored id is invalid.
+    pub fn devices(&self) -> Result<Vec<(DeviceId, String, i64)>, StoreError> {
+        self.conn
+            .query(
+                "SELECT id, name, last_seen FROM device_names ORDER BY name, id",
+                &[],
+            )?
+            .iter()
+            .map(|row| Ok((DeviceId::parse(&row.text(0)?)?, row.text(1)?, row.int(2)?)))
+            .collect()
+    }
+
+    /// Returns a value stored with [`DeviceStore::set_state`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails.
+    pub fn state(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let rows = self
+            .conn
+            .query("SELECT value FROM sync_state WHERE key = ?1", &[key.into()])?;
+        rows.first().map(|row| Ok(row.text(0)?)).transpose()
+    }
+
+    /// Stores a value under `key`, replacing any earlier one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the write fails.
+    pub fn set_state(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            &[key.into(), value.into()],
+        )?;
+        Ok(())
     }
 
     /// Returns this device's id, creating and saving it on first use.
@@ -94,6 +202,15 @@ impl DeviceStore {
     ///
     /// Returns an error if either write fails. Nothing is saved in that case.
     pub fn create_thread(&self, thread: &Thread) -> Result<(), StoreError> {
+        self.write_with_outbox(thread)
+    }
+
+    /// Saves a changed thread (for example a new status) and queues it for sync, in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either write fails. Nothing is saved in that case.
+    pub fn update_thread(&self, thread: &Thread) -> Result<(), StoreError> {
         self.write_with_outbox(thread)
     }
 

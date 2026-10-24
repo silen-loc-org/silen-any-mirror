@@ -1,154 +1,169 @@
 # Known gaps: any
 
-Recorded 2026-10-24 after the first implementation run. Nothing here is decided yet. Each item lists the impact and the options. The owner will choose the direction later.
+Recorded 2026-10-24 after the first implementation run. Each item lists the impact, the decision, and the status as of the latest run. Decisions are the owner's unless marked "picked".
+
+Status key: **Done** (in code and tested), **Partly** (done with a stated limit), **Open** (needs input or a build that is not done), **Blocked** (needs something outside the repo).
 
 ## A. Blocks the success metric
 
-### A1. No TLS anywhere
+### A1. No TLS anywhere: Tailscale for the device link — Partly
 
-- **Impact:** the device-to-leader link carries `API_KEY` in plain HTTP. `any auth` refuses `https://`. Model API calls over HTTPS are impossible in the current code.
-- **Why:** std Rust has no TLS. The no-crates rule rules out a TLS library.
-- **Options:**
-  1. Run the leader behind a TLS reverse proxy on the VPS, or use a WireGuard/Tailscale link, and keep `http://` on the private address.
-  2. Vendor a TLS C library as a second exception, the same way SQLite was approved. Needs a `-sys` crate and a build path that uses only `cc` and `ar`.
-  3. Shell out to `curl` for HTTPS. Simple, but assumes `curl` is installed, which conflicts with the owner's "don't assume" rule.
+- **Decision (owner):** the device-to-leader link runs over Tailscale. The leader stays on plain `http://` at its tailnet address.
+- **Status:** the protocol and CLI are unchanged for this. The VPS side (Tailscale install, the leader address) is an ops step.
+- **Still open:** Tailscale does not cover the model API. See A2.
 
-### A2. No agent loop, so no agent reply
+### A2. No agent loop, so no agent reply — Open (design decided, not built)
 
-- **Impact:** `OPENCODE_API_KEY` is read into config but unused. A "working thread" today is only a fresh clone. The success metric's "first agent reply" is not met.
-- **Depends on:** A1 for direct HTTPS. Option 3 above would also work here.
-- **Next:** define what the agent does with a thread (conversation storage, tool calls, edits in the clone), and which OpenCode API is called.
+- **Impact:** `OPENCODE_API_KEY` is read into config but unused. A "working thread" is only a fresh clone. The success metric's "first agent reply" is not met.
+- **Decided (owner):**
+  - Conversation storage: SQLite, in the device database.
+  - Tool calls: `bash` only, run inside the thread's clone.
+  - API: `POST https://opencode.ai/inference/go/anthropic/v1/messages`, model id `claude-haiku-5-5`. Path chosen per model from the OpenCode Go endpoint table (`https://opencode.ai/docs/go`). Other Go models use other paths.
+  - Client requirements from the Go docs: a non-generic User-Agent (for example `any/<version>`) and a stable `x-opencode-session` header per conversation.
+  - HTTPS: vendor **BearSSL** as a second C exception, same pattern as SQLite. AGENTS.md must be amended before the code lands.
+  - CA trust store: read the system bundle at runtime (for example `/etc/ssl/certs/ca-certificates.crt`).
+- **Not done:** BearSSL is not vendored, AGENTS.md is not amended, and there is no HTTPS client or agent loop. The `opencode` skill and the Go docs are the references.
+- **Next:** (1) amend AGENTS.md for BearSSL, (2) vendor it under `crates/any-tls/vendor/` with a `build.rs` that uses only `CC` and `AR`, (3) a TLS client over `TcpStream`, (4) minimal JSON for the Messages API, (5) the agent loop with a `bash` tool, stored in SQLite, (6) a CLI command to ask a thread a question.
+- **Open choices (picked, confirm later):** how the agent is started (CLI `any thread ask <id> <prompt>`), and whether bash edits are committed in the clone (not committed; the owner reviews).
 
-### A3. `TWIG_TOKEN` is untested against the real git host
+### A3. `TWIG_TOKEN` is untested against the real git host — Blocked
 
-- **Impact:** the token is sent as an `Authorization: Bearer` header only to the repo URL's origin, through `GIT_CONFIG_*` env vars. Only local-path clones are tested. Real Twig clone URLs, token format, and whether Twig wants Basic auth are unknown.
-- **Next:** confirm the Twig clone URL form and auth scheme. Add a test against that host, or a documented manual check.
+- **Findings (from `https://twig.silenlocatelli.ch/_info` and the live host):**
+  - Host: `https://twig.silenlocatelli.ch` (HTTPS). The API needs the A2 TLS work. `git` handles TLS on its own.
+  - Token: a personal access token (PAT). The JSON API accepts `Authorization: Bearer <token>`, or the token as the Basic password with any username.
+  - Git Smart HTTP auth is not in the API docs. The clone URL form (`https://twig.silenlocatelli.ch/<namespace>/<repo>.git`) is not documented either. Probes for unknown repos returned 404.
+- **Blocked on:** a real namespace and repo, and `TWIG_TOKEN` in the environment. With those, test the clone URL and whether Smart HTTP accepts Bearer or needs Basic. If Basic is needed, change `clone_thread` in `any-workspace`.
 
 ## B. Security
 
-### B1. Shared key, self-declared device identity
+### B1. Shared key, self-declared device identity — Done
 
-- **Impact:** every device uses the same `API_KEY`. A device claims its own id in the `x-device-id` header. Anyone who holds the key can push as any device, including changing another device's threads.
-- **Options:** issue one key per device and check the device id against it. Or accept the single-owner trust model and document it.
+- **Decision (owner):** one key per device, issued by the leader.
+- **Implemented:**
+  - `any leader device add <name>` creates a device id and a 256-bit key, prints `any auth ... --device <id> --key <key>` once, and stores only `SHA-256(key)`.
+  - `any leader device list` and `any leader device remove <id>` (removal revokes the key at once).
+  - Every request needs `Authorization: Bearer <key>` and `x-device-id`. The key must map to that device, or the leader returns 401.
+  - SHA-256 is hand-written in `any-core` and checked against known vectors.
 
-### B2. Leader has no connection limits or pre-auth timeouts
+### B2. Leader has no connection limits or pre-auth timeouts — Done
 
-- **Impact:** each connection gets a thread, and the key is checked only after the request is read. A client can hold many open sockets. Read timeouts exist only on the device side.
-- **Options:** cap concurrent connections, add read timeouts on the leader, and reject requests with a bad key before reading the body.
+- **Decision (owner):** all three: connection cap, read timeouts on the leader, and key checks before the body is read.
+- **Implemented:** at most 64 concurrent connections (extra get `503`), 10 s read and write timeouts, and the key is checked after the headers and before the body is read. The values are picked, not decided by the owner.
+- **Limit:** no per-address limit. Tailscale is the access control.
 
-### B3. The key is visible to the service's environment
+### B3. The key is visible to the service's environment — Done
 
-- **Impact:** the service reads `API_KEY` from its own environment at startup. Changing the key needs a restart. `any auth` also needs `API_KEY` in its own environment, which may differ from the service's.
-- **Options:** store the key in a file with `0600` permissions under `$ANY_HOME`, or keep env-only and document the restart.
+- **Decision (owner):** a `0600` key file under `$ANY_HOME`.
+- **Implemented:** `$ANY_HOME/device.key` (written by `any auth`, mode 0600). The service reads it on each sync, so a new key needs no restart. `API_KEY` is no longer read at all.
 
 ## C. Robustness
 
-### C1. The service mutex is held during a clone
+### C1. The service mutex is held during a clone — Done
 
-- **Impact:** a slow clone blocks every other local request, including the TUI's refresh and list calls. Background sync uses its own connection, so it is not affected.
-- **Options:** run the clone outside the lock by inserting the row first with status `cloning`, then updating it.
+- **Decision (owner):** clone outside the lock.
+- **Implemented:** a thread is saved as `cloning`, the lock is released, the clone runs, then the row becomes `ready` or `failed`. The sync runs on its own connection and never holds the lock.
 
-### C2. Changes log grows without limit on the leader
+### C2. Changes log grows without limit on the leader — Done
 
-- **Impact:** `changes` is append-only and never compacted. Each device pulls from its cursor, so the table grows with every edit forever.
-- **Options:** compact after every device's cursor passes a sequence, or keep the log and add a snapshot endpoint.
+- **Decision (owner):** compact behind cursors.
+- **Implemented:** each device's pull position is recorded. Change rows are removed only when every registered device has passed them **and** a newer change for the same thread exists. The newest state of every thread is always kept, so a device added later still sees every thread.
+- **Limit:** a device that never pulls holds the log back. Remove it with `any leader device remove`.
 
-### C3. Offline owner makes its threads unreachable
+### C3. Offline owner makes its threads unreachable — Partly
 
-- **Impact:** other devices can list an owner's threads, but cannot open or change them, and the TUI does not say why. No device can take over a thread.
-- **Options:** show "owned by device X (offline?)" in the TUI, and decide whether ownership can transfer.
+- **Decision (owner):** show owner status, and keep ownership fixed.
+- **Implemented:** the leader records when each device last made a request. The TUI shows `<name> (offline?)` for an owner that has been quiet for 120 s. Ownership does not transfer.
+- **Limit:** "offline" means "no request to the leader for 120 s", and the time comes from the leader's clock. The TUI has no open action, so the label is the only explanation.
 
-### C4. `any stop` sends SIGTERM with no graceful shutdown
+### C4. `any stop` sends SIGTERM with no graceful shutdown — Done
 
-- **Impact:** a sync push in progress can be cut off mid-request. The outbox is safe (rows are acked only after the leader confirms), but the next run repeats the work.
-- **Options:** add a shutdown route or a signal handler that finishes the current sync.
+- **Decision (owner):** a signal handler that lets the current sync finish.
+- **Implemented:** the FFI is in `any-tty` (`signal`, as the owner chose). SIGTERM sets a flag. A watcher waits for any running sync, then wakes the accept loop, which returns, and the service removes its pid and socket files. `any stop` waits up to 30 s.
+- **Limit:** the leader has no shutdown handling. Pushes are idempotent, so a cut-off push is repeated safely.
 
-### C5. Failed threads have no retry
+### C5. Failed threads have no retry — Done
 
-- **Impact:** a thread whose clone failed stays as `failed`. The only action is delete. The user must create a new thread.
-- **Options:** add a retry action, or keep delete-only and document it.
+- **Decision (owner):** add retry.
+- **Implemented:** `any thread retry <id>`, the TUI key `R` on a failed thread, and `POST /v1/threads/<id>/retry`. A thread that is cloning cannot be deleted or retried.
 
-### C6. Paste split across reads
+### C6. Paste split across reads — Done
 
-- **Impact:** a multi-byte UTF-8 character split across two terminal reads is decoded as `Other`. Long pastes can lose characters.
-- **Options:** buffer incomplete UTF-8 tails between reads.
+- **Decision (owner):** buffer incomplete UTF-8 tails.
+- **Implemented:** `parse_keys_buffered` keeps an incomplete multi-byte character until the next read. Escape sequences split across reads are not buffered (not reported as a gap).
 
 ## D. Platform and build
 
-### D1. The build needs system `cc` and `ar`
+### D1. The build needs system `cc` and `ar` — Done (partly pinned)
 
-- **Impact:** SQLite is compiled by `build.rs` with whatever `cc` is on the machine. Nothing pins the compiler, so builds may differ between machines.
-- **Options:** pin the C toolchain through `mise` (for example `gcc` via a mise tool entry, if one exists), or check the version in `build.rs` and fail early.
+- **Decision (owner):** pin through mise.
+- **Implemented:** `mise.toml` pins `clang = "23.1.4"` (the conda build, which has `clang`) and sets `CC = "clang"`. `AR` is set to `ar`, which is the system archiver (the clang package has no `llvm-ar`), so the archiver is not pinned.
+- **Note:** `mise trust` was run for this repo's `mise.toml` after the edit.
 
-### D2. Termios layout is only checked for glibc on x86_64 and aarch64
+### D2. Termios layout is only checked for glibc on x86_64 and aarch64 — Done
 
-- **Impact:** `any-tty` hard-codes the glibc `struct termios` layout. Musl or other architectures would corrupt memory silently.
-- **Options:** add a compile-time check, or a runtime test against `tcgetattr` output, or restrict the crate with `cfg` to the verified targets.
+- **Decision (owner):** restrict with `cfg`.
+- **Implemented:** `any-tty` has `compile_error!` for any target other than Linux with glibc on x86_64 or aarch64. Building on macOS or musl now fails at compile time.
 
-### D3. io_uring not used
+### D3. io_uring not used — Deferred (owner)
 
-- **Impact:** the owner allowed io_uring as an optional optimization. Nothing needs it yet, so it is not built.
-- **Next:** only if the leader shows I/O limits under load.
+- Revisit only if load tests show I/O limits.
 
-### D4. No service install for the VPS
+### D4. No service install for the VPS — Done (not run on a VPS)
 
-- **Impact:** `any leader` runs in the foreground. There is no systemd unit, no restart policy, and no log rotation.
-- **Next:** write a unit file and an install task in `mise.toml`.
+- **Decision (owner):** the CLI installs the systemd unit.
+- **Implemented:** `sudo any leader install` writes `/etc/systemd/system/any-leader.service` (picked: a system unit; the user is `$SUDO_USER` when run with sudo), runs `daemon-reload`, and `enable --now`. `Restart=on-failure`. Logs go to journald.
+- **Limit:** not tested on a real VPS.
 
 ## E. Product polish
 
-### E1. No sync or leader status in the TUI
+### E1. No sync or leader status in the TUI — Done
 
-- **Impact:** the TUI does not show whether the leader is reachable or when the last sync ran. Sync errors appear only in the status line after a manual action.
-- **Options:** add a header field with last-sync time and state, and show background sync failures.
+- **Decision (owner):** a header with the leader state, and background failures shown there.
+- **Implemented:** the header reads `any — N thread(s) — synced 12s ago`, or `sync failed: <message>`, or `no leader`. The sync loop saves its result in the device database, and the service reports it through `GET /v1/status`.
 
-### E2. Thread detail shows owner id only
+### E2. Thread detail shows owner id only — Partly
 
-- **Impact:** the owner is shown as a raw 32-character id. The mockup in `mockups/tui-threads.html` shows a model field and a running state that the code does not implement.
-- **Next:** resolve the device id to a name, and add a model or state field once the agent exists.
+- **Decision (owner):** show the device name, and leave out model and state until the agent exists.
+- **Implemented:** names come from the leader's device list, which every device pulls on sync. The owner field shows the name.
+- **Open:** the model and state fields wait for A2.
 
-### E3. Clones use full copies
+### E3. Clones use full copies — Done
 
-- **Impact:** `--no-hardlinks` gives full isolation, but each thread copies the whole repository. Large repos use a lot of disk.
-- **Options:** keep full copies, or use `--shared` with the risk noted in the architecture doc.
+- **Decision (owner):** full copies. The first choice, `--shared`, was dropped: for a remote URL it shares nothing, and for a local source it would break threads if the source moved.
 
-### E4. Thread branch is not removed on delete
+### E4. Thread branch is not removed on delete — No change needed
 
-- **Impact:** deleting a thread removes the clone directory. The `any/<id>` branch only exists inside that clone, so nothing is left behind. No remote branch is created, so nothing is left on the git host. Confirm this when real pushes exist.
+- Deleting removes the clone, and no remote branch is created. Confirm once real pushes exist.
 
 ## F. Tests and process
 
-### F1. The success metric is not measured
+### F1. The success metric is not measured — Blocked
 
-- **Impact:** the "under 2 minutes on a fresh VM" check is not scripted. `mise run e2e` covers two devices on localhost only.
-- **Next:** script a fresh-VM run once A1 and A2 are decided.
+- **Blocked on:** A2 and A3, plus a fresh VM.
 
-### F2. The TUI is covered only by unit tests and a manual pty run
+### F2. The TUI is covered only by unit tests and a manual pty run — Done
 
-- **Impact:** the pty run was done by hand. `mise run check` does not drive the TUI, and nothing automated covers raw mode.
-- **Options:** add a pty-driven test to `mise run e2e`.
+- **Decision (owner):** a pty test in `mise run e2e`.
+- **Implemented:** `scripts/e2e-sync.sh` runs the TUI under `script`, sends `q`, and checks that the header is drawn and the TUI exits 0.
 
-### F3. Clippy restriction lints are chosen by hand
+### F3. Clippy restriction lints are chosen by hand — Done
 
-- **Impact:** the workspace enables pedantic and nursery in full and a set of restriction lints. The owner asked for "very strict". The full `restriction` group conflicts with itself, so it is not enabled.
-- **Next:** review the restriction list with the owner.
+- **Decision (owner):** review the list. Removed `indexing_slicing`, `string_slice`, and `missing_assert_message`. Applied in `Cargo.toml`.
 
-### F4. Only local-path repos are tested for clones
+### F4. Only local-path repos are tested for clones — Blocked
 
-- **Impact:** the `https://` clone path is untested. The `GIT_CONFIG` header path is exercised only in code review.
+- **Blocked on:** A2 (TLS) and A3 (a real repo).
 
-### F5. Nothing is committed
+### F5. Nothing is committed — Done
 
-- **Impact:** the whole implementation is untracked in git. There is one initial commit.
-- **Next:** the owner decides the commit boundary.
+- **Decision (owner):** one commit per slice. The earlier slices are committed. This gap work is one commit.
 
 ## G. Config decisions the owner made that need a check
 
-### G1. Fourth configuration value
+### G1. Fourth configuration value — Done
 
-- **Impact:** the owner allowed only the three secrets plus defaults. The leader address is a fourth value and has no default. It is stored in `$ANY_HOME/config` by `any auth`, not as a secret.
-- **Options:** keep it in the config file, or require `ANY_LEADER` in the environment only.
+- **Decision (owner):** keep the leader address in `$ANY_HOME/config`, written by `any auth`.
 
-### G2. `ANY_LISTEN` and `ANY_HOME` are extra env vars
+### G2. `ANY_LISTEN` and `ANY_HOME` are extra env vars — Done
 
-- **Impact:** both have defaults. They are documented in `02-architecture.md`. If the owner wants only the three secrets as env vars, these move to a config file.
+- **Decision (owner):** keep them as env vars, with their defaults.

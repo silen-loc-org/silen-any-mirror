@@ -23,9 +23,13 @@ pub enum ServiceError {
     NotOwner(ThreadId),
     /// Configuration could not be read.
     Config(ConfigError),
+    /// The thread is still being cloned, so it cannot be changed yet.
+    Busy(ThreadId),
+    /// Retry was asked for a thread whose clone did not fail.
+    NotFailed(ThreadId),
     /// Sync was asked for, but no leader is configured.
     NoLeader,
-    /// Sync was asked for, but `API_KEY` is not set.
+    /// Sync was asked for, but this device has no key yet.
     NoApiKey,
     /// The sync with the leader failed.
     Sync(SyncError),
@@ -50,8 +54,12 @@ impl fmt::Display for ServiceError {
                 "thread {id} belongs to another device and cannot be changed here"
             ),
             Self::Config(err) => write!(f, "{err}"),
-            Self::NoLeader => f.write_str("no leader configured; run `any auth <url>`"),
-            Self::NoApiKey => f.write_str("API_KEY is not set"),
+            Self::Busy(id) => write!(f, "thread {id} is still being cloned"),
+            Self::NotFailed(id) => {
+                write!(f, "thread {id} did not fail, so there is nothing to retry")
+            }
+            Self::NoLeader => f.write_str("no leader configured; run `any auth` first"),
+            Self::NoApiKey => f.write_str("this device has no key; run `any auth` first"),
             Self::Sync(err) => write!(f, "{err}"),
             Self::CloneFailed { id, source } => {
                 write!(f, "thread {id} was saved as failed; clone error: {source}")

@@ -1,6 +1,7 @@
 //! Runtime configuration.
 //!
-//! Only three values are secrets: `API_KEY`, `OPENCODE_API_KEY`, and `TWIG_TOKEN`.
+//! Secrets: `OPENCODE_API_KEY` and `TWIG_TOKEN` come from the environment. The
+//! device key lives in `$ANY_HOME/device.key` (mode 0600), written by `any auth`.
 //! Everything else has a default. The leader address is the one value without
 //! a default; it comes from `ANY_LEADER` or from `$ANY_HOME/config`, which
 //! `any auth` writes.
@@ -8,13 +9,16 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Default listen address for the leader.
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:7447";
 
 const CONFIG_FILE: &str = "config";
+const DEVICE_KEY_FILE: &str = "device.key";
 const DATABASE_FILE: &str = "any.db";
 const LEADER_DATABASE_FILE: &str = "leader.db";
 const LEADER_LOCK_FILE: &str = "leader.lock";
@@ -49,7 +53,6 @@ pub struct Config {
     home: PathBuf,
     env_leader: Option<String>,
     listen: String,
-    api_key: Option<String>,
     twig_token: Option<String>,
     opencode_api_key: Option<String>,
 }
@@ -75,7 +78,6 @@ impl Config {
             home,
             env_leader: non_empty(&lookup, "ANY_LEADER"),
             listen: non_empty(&lookup, "ANY_LISTEN").unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
-            api_key: non_empty(&lookup, "API_KEY"),
             twig_token: non_empty(&lookup, "TWIG_TOKEN"),
             opencode_api_key: non_empty(&lookup, "OPENCODE_API_KEY"),
         })
@@ -97,6 +99,12 @@ impl Config {
     #[must_use]
     pub fn leader_database_path(&self) -> PathBuf {
         self.home.join(LEADER_DATABASE_FILE)
+    }
+
+    /// Path of the file that holds this device's key.
+    #[must_use]
+    pub fn device_key_path(&self) -> PathBuf {
+        self.home.join(DEVICE_KEY_FILE)
     }
 
     /// Path of the lock file that marks a running leader.
@@ -150,10 +158,17 @@ impl Config {
         &self.listen
     }
 
-    /// Device-to-leader bearer token.
-    #[must_use]
-    pub fn api_key(&self) -> Option<&str> {
-        self.api_key.as_deref()
+    /// This device's key for the leader, read from its key file. `None` until `any auth` runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the key file exists but cannot be read.
+    pub fn api_key(&self) -> Result<Option<String>, ConfigError> {
+        match fs::read_to_string(self.device_key_path()) {
+            Ok(text) => Ok(Some(text.trim().to_owned()).filter(|key| !key.is_empty())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(ConfigError::Read(err)),
+        }
     }
 
     /// Git host token used for clones.
@@ -177,6 +192,25 @@ impl Config {
 pub fn write_leader(home: &Path, leader: &str) -> std::io::Result<()> {
     fs::create_dir_all(home)?;
     fs::write(home.join(CONFIG_FILE), format!("leader = \"{leader}\"\n"))
+}
+
+/// Writes this device's key to `$ANY_HOME/device.key`, readable only by the owner.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be written.
+pub fn write_device_key(home: &Path, key: &str) -> std::io::Result<()> {
+    fs::create_dir_all(home)?;
+    let path = home.join(DEVICE_KEY_FILE);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)?;
+    // The mode only applies when the file is created, so set it again for an existing file.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    writeln!(file, "{key}")
 }
 
 fn resolve_home(lookup: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, ConfigError> {
@@ -226,6 +260,7 @@ mod tests {
     use std::error::Error;
     use std::ffi::OsString;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     use super::{Config, ConfigError};
 
@@ -278,9 +313,21 @@ mod tests {
     }
 
     #[test]
-    fn empty_secrets_are_treated_as_unset() -> TestResult {
-        let config = Config::resolve(env(&[("ANY_HOME", "/x"), ("API_KEY", "  ")]))?;
-        assert!(config.api_key().is_none());
+    fn device_key_is_read_from_its_file_and_is_private() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("any-key-test-{}", std::process::id()));
+        let home = dir.to_string_lossy().into_owned();
+        let config = Config::resolve(env(&[("ANY_HOME", &home)]))?;
+        assert!(config.api_key()?.is_none());
+
+        super::write_device_key(&dir, "abc123")?;
+        assert_eq!(config.api_key()?.as_deref(), Some("abc123"));
+
+        super::write_device_key(&dir, "def456")?;
+        assert_eq!(config.api_key()?.as_deref(), Some("def456"));
+
+        let mode = fs::metadata(dir.join("device.key"))?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&dir)?;
         Ok(())
     }
 

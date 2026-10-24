@@ -10,6 +10,7 @@ publish = false
 any-client = { path = "../any-client" }
 any-config = { path = "../any-config" }
 any-core = { path = "../any-core" }
+any-protocol = { path = "../any-protocol" }
 any-service = { path = "../any-service" }
 any-store = { path = "../any-store" }
 any-tty = { path = "../any-tty" }

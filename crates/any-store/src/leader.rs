@@ -1,10 +1,10 @@
-//! The leader's store: an append-only change log, thread ownership, and per-device push progress.
+//! The leader's store: an append-only change log, thread ownership, per-device keys, and push progress.
 use std::path::Path;
 
 use any_core::{DeviceId, Thread};
 use any_sqlite::{Connection, SqlError};
 
-use crate::common::{migrate, thread_from_row, thread_values};
+use crate::common::{migrate_steps, thread_from_row, thread_values};
 use crate::error::StoreError;
 
 const LEADER_SCHEMA_V1: &str = "
@@ -26,6 +26,19 @@ CREATE TABLE changes (
     owner TEXT NOT NULL,
     deleted INTEGER NOT NULL
 );
+";
+
+const LEADER_SCHEMA_V2: &str = "
+CREATE TABLE device_keys (
+    device_id TEXT PRIMARY KEY,
+    key_hash TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    pulled_seq INTEGER NOT NULL DEFAULT 0
+);
+";
+
+const LEADER_SCHEMA_V3: &str = "
+ALTER TABLE device_keys ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
 ";
 
 const INSERT_CHANGE: &str =
@@ -59,6 +72,17 @@ pub struct Change {
     pub thread: Thread,
 }
 
+/// A device the leader knows, with the name the operator gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaderDevice {
+    /// The device id.
+    pub id: DeviceId,
+    /// The name given when the device was added.
+    pub name: String,
+    /// Unix time, in seconds, of the device's last authenticated request. 0 if never.
+    pub last_seen: i64,
+}
+
 /// The leader's database.
 pub struct LeaderStore {
     conn: Connection,
@@ -73,8 +97,101 @@ impl LeaderStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
-        migrate(&conn, LEADER_SCHEMA_V1)?;
+        migrate_steps(
+            &conn,
+            &[LEADER_SCHEMA_V1, LEADER_SCHEMA_V2, LEADER_SCHEMA_V3],
+        )?;
         Ok(Self { conn })
+    }
+
+    /// Records that `device` made a request at `at` (unix seconds). Never moves backwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the update fails.
+    pub fn touch_device(&self, device: &DeviceId, at: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE device_keys SET last_seen = MAX(last_seen, ?2) WHERE device_id = ?1",
+            &[device.as_str().into(), at.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Registers a device with the hash of its key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the device id or the key hash is already registered, or the write fails.
+    pub fn add_device(&self, id: &DeviceId, name: &str, key_hash: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO device_keys (device_id, key_hash, name) VALUES (?1, ?2, ?3)",
+            &[id.as_str().into(), key_hash.into(), name.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Lists registered devices, sorted by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or a stored id is invalid.
+    pub fn devices(&self) -> Result<Vec<LeaderDevice>, StoreError> {
+        self.conn
+            .query(
+                "SELECT device_id, name, last_seen FROM device_keys ORDER BY name, device_id",
+                &[],
+            )?
+            .iter()
+            .map(|row| {
+                Ok(LeaderDevice {
+                    id: DeviceId::parse(&row.text(0)?)?,
+                    name: row.text(1)?,
+                    last_seen: row.int(2)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the device that owns the key with this hash, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or the stored id is invalid.
+    pub fn device_for_key_hash(&self, key_hash: &str) -> Result<Option<DeviceId>, StoreError> {
+        let rows = self.conn.query(
+            "SELECT device_id FROM device_keys WHERE key_hash = ?1",
+            &[key_hash.into()],
+        )?;
+        rows.first()
+            .map(|row| Ok(DeviceId::parse(&row.text(0)?)?))
+            .transpose()
+    }
+
+    /// Removes a device's key and its pull progress. Returns `false` if the device was not registered.
+    ///
+    /// Its past changes stay in the log, so its threads keep their last state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the delete fails.
+    pub fn remove_device(&self, id: &DeviceId) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM device_keys WHERE device_id = ?1",
+            &[id.as_str().into()],
+        )? > 0)
+    }
+
+    /// Records that `device` has applied every change up to `seq`. Never moves backwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the update fails.
+    pub fn record_pull(&self, device: &DeviceId, seq: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE device_keys SET pulled_seq = MAX(pulled_seq, ?2) WHERE device_id = ?1",
+            &[device.as_str().into(), seq.into()],
+        )?;
+        Ok(())
     }
 
     /// Accepts a batch of changes from `device`, in device-sequence order.
@@ -139,6 +256,34 @@ impl LeaderStore {
             })
             .collect()
     }
+
+    /// Drops change rows that every registered device has already passed and that are
+    /// superseded by a newer change to the same thread. The newest change for each thread
+    /// is always kept, so a device added later still learns every thread's current state.
+    ///
+    /// Does nothing while no device is registered.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the delete fails.
+    pub fn compact(&self) -> Result<i64, StoreError> {
+        let rows = self
+            .conn
+            .query("SELECT MIN(pulled_seq) FROM device_keys", &[])?;
+        let Some(row) = rows.first() else {
+            return Ok(0);
+        };
+        let Ok(floor) = row.int(0) else {
+            return Ok(0);
+        };
+        Ok(self.conn.execute(
+            "DELETE FROM changes WHERE seq <= ?1 AND EXISTS (
+                SELECT 1 FROM changes newer
+                WHERE newer.thread_id = changes.thread_id AND newer.seq > changes.seq
+             )",
+            &[floor.into()],
+        )?)
+    }
 }
 
 fn last_device_seq(tx: &Connection, device: &DeviceId) -> Result<i64, SqlError> {
@@ -191,6 +336,11 @@ mod tests {
             owner: owner.clone(),
             deleted,
         }
+    }
+
+    fn registered(store: &LeaderStore, id: &DeviceId) -> TestResult {
+        store.add_device(id, "test", &format!("hash-of-{id}"))?;
+        Ok(())
     }
 
     #[test]
@@ -262,6 +412,99 @@ mod tests {
             after_first.iter().map(|c| c.seq).collect::<Vec<_>>(),
             [2, 3]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_key_hash_is_refused() -> TestResult {
+        let store = LeaderStore::open(Path::new(":memory:"))?;
+        store.add_device(&device('a')?, "laptop", "same")?;
+        assert!(store.add_device(&device('b')?, "desktop", "same").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn key_hash_maps_to_its_device_until_removed() -> TestResult {
+        let store = LeaderStore::open(Path::new(":memory:"))?;
+        let alice = device('a')?;
+        store.add_device(&alice, "laptop", "hash-a")?;
+        assert_eq!(store.device_for_key_hash("hash-a")?, Some(alice.clone()));
+        assert_eq!(store.device_for_key_hash("other")?, None);
+        assert!(store.remove_device(&alice)?);
+        assert_eq!(store.device_for_key_hash("hash-a")?, None);
+        assert!(!store.remove_device(&alice)?);
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_keeps_the_newest_state_of_every_thread() -> TestResult {
+        let store = LeaderStore::open(Path::new(":memory:"))?;
+        let alice = device('a')?;
+        registered(&store, &alice)?;
+        let id = ThreadId::generate()?;
+        let other = ThreadId::generate()?;
+        store.accept_push(
+            &alice,
+            &[
+                PushRow {
+                    device_seq: 1,
+                    thread: thread(&alice, &id, false),
+                },
+                PushRow {
+                    device_seq: 2,
+                    thread: thread(&alice, &other, false),
+                },
+                PushRow {
+                    device_seq: 3,
+                    thread: thread(&alice, &id, true),
+                },
+            ],
+        )?;
+        store.record_pull(&alice, 3)?;
+
+        assert_eq!(
+            store.compact()?,
+            1,
+            "only the superseded state of `id` goes"
+        );
+        let kept: Vec<i64> = store.changes_after(0, 10)?.iter().map(|c| c.seq).collect();
+        assert_eq!(kept, [2, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_waits_for_the_slowest_device() -> TestResult {
+        let store = LeaderStore::open(Path::new(":memory:"))?;
+        let alice = device('a')?;
+        let bob = device('b')?;
+        registered(&store, &alice)?;
+        registered(&store, &bob)?;
+        let id = ThreadId::generate()?;
+        store.accept_push(
+            &alice,
+            &[
+                PushRow {
+                    device_seq: 1,
+                    thread: thread(&alice, &id, false),
+                },
+                PushRow {
+                    device_seq: 2,
+                    thread: thread(&alice, &id, true),
+                },
+            ],
+        )?;
+        store.record_pull(&alice, 2)?;
+
+        assert_eq!(store.compact()?, 0, "bob has not pulled yet");
+        store.record_pull(&bob, 2)?;
+        assert_eq!(store.compact()?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_does_nothing_without_devices() -> TestResult {
+        let store = LeaderStore::open(Path::new(":memory:"))?;
+        assert_eq!(store.compact()?, 0);
         Ok(())
     }
 }

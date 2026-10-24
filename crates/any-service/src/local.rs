@@ -1,14 +1,17 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use any_protocol::thread::thread_record;
 use any_protocol::{Method, Request, Response, decode_record, serve_once};
 
-use crate::{Service, ServiceError, locked};
+use crate::{SYNC_GATE, Service, ServiceError, locked};
+
+const SHUTDOWN_POLL: Duration = Duration::from_millis(100);
 
 /// Takes an exclusive lock on `path`. A running service holds it for its whole life.
 ///
@@ -32,7 +35,8 @@ pub fn acquire_lock(path: &Path) -> io::Result<File> {
 }
 
 /// Serves the local API on `socket` until the process exits. Each connection
-/// runs on its own thread; the service itself is shared behind a mutex.
+/// runs on its own thread. The service is locked only for each store step, never
+/// while a clone or a sync is running.
 ///
 /// The caller must hold the lock from [`acquire_lock`]. A stale socket file is
 /// removed before binding.
@@ -47,34 +51,61 @@ pub fn serve_local(socket: &Path, service: Service) -> io::Result<()> {
         Err(err) => return Err(err),
     }
     let listener = UnixListener::bind(socket)?;
+    spawn_shutdown_watch(socket.to_path_buf());
     let service = Arc::new(Mutex::new(service));
     for accepted in listener.incoming() {
+        if any_tty::terminate_requested() {
+            break;
+        }
         let Ok(mut stream) = accepted else {
             continue;
         };
         let service = Arc::clone(&service);
         thread::spawn(move || {
-            serve_once(&mut stream, |request| route(&locked(&service), request)).ok();
+            serve_once(&mut stream, |request| route(&service, request)).ok();
         });
     }
     Ok(())
 }
 
+/// After SIGTERM, waits for any sync in progress to finish, then connects to the socket once so
+/// the accept loop wakes up and sees the request. The service then returns instead of being killed.
+fn spawn_shutdown_watch(socket: PathBuf) {
+    thread::spawn(move || {
+        while !any_tty::terminate_requested() {
+            thread::sleep(SHUTDOWN_POLL);
+        }
+        let _gate = locked(&SYNC_GATE);
+        UnixStream::connect(&socket).ok();
+    });
+}
+
 /// Routes one request to a thread operation and builds the response.
 #[must_use]
-pub fn route(service: &Service, request: &Request) -> Response {
+pub fn route(service: &Mutex<Service>, request: &Request) -> Response {
     let segments: Vec<&str> = request.path.trim_matches('/').split('/').collect();
     match (request.method, segments.as_slice()) {
         (Method::Get, ["v1", "threads"]) => list(service),
         (Method::Post, ["v1", "threads"]) => create(service, request),
         (Method::Delete, ["v1", "threads", id]) => delete(service, id),
+        (Method::Post, ["v1", "threads", id, "retry"]) => retry(service, id),
         (Method::Post, ["v1", "sync"]) => sync(service),
+        (Method::Get, ["v1", "status"]) => status(service),
         _ => Response::new(404, "no such route"),
     }
 }
 
-fn list(service: &Service) -> Response {
-    match service.list_threads() {
+fn status(service: &Mutex<Service>) -> Response {
+    let result = locked(service).status();
+    match result {
+        Ok(status) => Response::new(200, status.to_text()),
+        Err(err) => error_response(&err),
+    }
+}
+
+fn list(service: &Mutex<Service>) -> Response {
+    let result = locked(service).list_threads();
+    match result {
         Ok(threads) => {
             let lines: Vec<String> = threads.iter().map(thread_record).collect();
             Response::new(200, lines.join("\n"))
@@ -83,7 +114,7 @@ fn list(service: &Service) -> Response {
     }
 }
 
-fn create(service: &Service, request: &Request) -> Response {
+fn create(service: &Mutex<Service>, request: &Request) -> Response {
     let body = String::from_utf8_lossy(&request.body).into_owned();
     let fields = match decode_record(body.trim_end_matches('\n')) {
         Ok(fields) => fields,
@@ -92,21 +123,44 @@ fn create(service: &Service, request: &Request) -> Response {
     let [repo, title] = fields.as_slice() else {
         return Response::new(400, "create needs two fields: repo and title");
     };
-    match service.create_thread(repo, title) {
+    let started = locked(service).start_thread(repo, title);
+    let pending = match started {
+        Ok(pending) => pending,
+        Err(err) => return error_response(&err),
+    };
+    let outcome = pending.clone_repo();
+    let finished = locked(service).finish_thread(pending, outcome);
+    match finished {
         Ok(thread) => Response::new(201, thread_record(&thread)),
         Err(err) => error_response(&err),
     }
 }
 
-fn delete(service: &Service, id: &str) -> Response {
-    match service.delete_thread(id) {
+fn retry(service: &Mutex<Service>, id: &str) -> Response {
+    let started = locked(service).start_retry(id);
+    let pending = match started {
+        Ok(pending) => pending,
+        Err(err) => return error_response(&err),
+    };
+    let outcome = pending.clone_repo();
+    let finished = locked(service).finish_thread(pending, outcome);
+    match finished {
         Ok(thread) => Response::new(200, thread_record(&thread)),
         Err(err) => error_response(&err),
     }
 }
 
-fn sync(service: &Service) -> Response {
-    match service.sync() {
+fn delete(service: &Mutex<Service>, id: &str) -> Response {
+    let deleted = locked(service).delete_thread(id);
+    match deleted {
+        Ok(thread) => Response::new(200, thread_record(&thread)),
+        Err(err) => error_response(&err),
+    }
+}
+
+fn sync(service: &Mutex<Service>) -> Response {
+    let job = locked(service).sync_job();
+    match job.run() {
         Ok(report) => Response::new(
             200,
             format!("pushed {}, pulled {}", report.pushed, report.pulled),
@@ -119,7 +173,7 @@ fn error_response(err: &ServiceError) -> Response {
     let status = match err {
         ServiceError::InvalidId(_) => 400,
         ServiceError::NotFound(_) => 404,
-        ServiceError::NotOwner(_) => 409,
+        ServiceError::NotOwner(_) | ServiceError::Busy(_) | ServiceError::NotFailed(_) => 409,
         ServiceError::CloneFailed { .. } | ServiceError::NoLeader | ServiceError::NoApiKey => 422,
         ServiceError::Sync(_) => 502,
         ServiceError::Config(_) | ServiceError::Store(_) | ServiceError::Io(_) => 500,
@@ -131,6 +185,7 @@ fn error_response(err: &ServiceError) -> Response {
 mod tests {
     use std::error::Error;
     use std::path::PathBuf;
+    use std::sync::Mutex;
 
     use any_protocol::thread::thread_from_record;
     use any_protocol::{Method, Request, encode_record};
@@ -145,7 +200,7 @@ mod tests {
     struct Fixture {
         root: PathBuf,
         repo: String,
-        service: Service,
+        service: Mutex<Service>,
     }
 
     impl Fixture {
@@ -171,7 +226,7 @@ mod tests {
             Ok(Self {
                 root,
                 repo: repo.to_string_lossy().into_owned(),
-                service,
+                service: Mutex::new(service),
             })
         }
     }
@@ -214,6 +269,27 @@ mod tests {
             ),
         );
         assert_eq!(response.status, 404);
+        Ok(())
+    }
+
+    #[test]
+    fn retry_of_a_thread_that_did_not_fail_is_409() -> TestResult {
+        let fixture = Fixture::new("retry409")?;
+        let body = encode_record(&[&fixture.repo, "fine"]).into_bytes();
+        let created = route(
+            &fixture.service,
+            &Request::new(Method::Post, "/v1/threads", body),
+        );
+        let thread = thread_from_record(&created.text())?;
+        let response = route(
+            &fixture.service,
+            &Request::new(
+                Method::Post,
+                format!("/v1/threads/{}/retry", thread.id),
+                Vec::new(),
+            ),
+        );
+        assert_eq!(response.status, 409);
         Ok(())
     }
 

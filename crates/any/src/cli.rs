@@ -13,10 +13,28 @@ pub enum Command {
     Stop,
     /// `any leader`: run the leader on this machine (the VPS).
     Leader,
-    /// `any auth <leader-url>`: save the leader address.
+    /// `any leader install`: install and start a systemd unit that runs the leader.
+    LeaderInstall,
+    /// `any leader device add <name>`: register a device and print its id and key once.
+    LeaderDeviceAdd {
+        /// Name shown for the device in lists.
+        name: String,
+    },
+    /// `any leader device list`: list registered devices.
+    LeaderDeviceList,
+    /// `any leader device remove <id>`: revoke a device's key.
+    LeaderDeviceRemove {
+        /// Device id, as printed by `any leader device add`.
+        id: String,
+    },
+    /// `any auth <leader-url> --device <id> --key <key>`: save the leader and this device's credentials.
     Auth {
         /// Leader URL, for example `http://vps.example:7447`.
         leader: String,
+        /// Device id from `any leader device add`.
+        device: String,
+        /// Device key from `any leader device add`.
+        key: String,
     },
     /// `any sync`: sync with the leader now.
     Sync,
@@ -33,6 +51,11 @@ pub enum Command {
     ThreadList,
     /// `any thread delete <id>`.
     ThreadDelete {
+        /// Thread id.
+        id: String,
+    },
+    /// `any thread retry <id>`: clone a failed thread again.
+    ThreadRetry {
         /// Thread id.
         id: String,
     },
@@ -70,11 +93,25 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         [] => Ok(Command::Tui),
         [service] if service == "service" => Ok(Command::Service),
         [leader] if leader == "leader" => Ok(Command::Leader),
+        [leader, install] if leader == "leader" && install == "install" => {
+            Ok(Command::LeaderInstall)
+        }
+        [leader, device, add, name] if leader == "leader" && device == "device" && add == "add" => {
+            Ok(Command::LeaderDeviceAdd { name: name.clone() })
+        }
+        [leader, device, list] if leader == "leader" && device == "device" && list == "list" => {
+            Ok(Command::LeaderDeviceList)
+        }
+        [leader, device, remove, id]
+            if leader == "leader" && device == "device" && remove == "remove" =>
+        {
+            Ok(Command::LeaderDeviceRemove { id: id.clone() })
+        }
+        [leader, device, ..] if leader == "leader" && device == "device" => Err(UsageError::new(
+            "usage: any leader device add <name> | list | remove <id>",
+        )),
         [stop] if stop == "stop" => Ok(Command::Stop),
-        [auth, leader] if auth == "auth" => Ok(Command::Auth {
-            leader: leader.clone(),
-        }),
-        [auth] if auth == "auth" => Err(UsageError::new("usage: any auth <leader-url>")),
+        [auth, rest @ ..] if auth == "auth" => parse_auth(rest),
         [sync] if sync == "sync" => Ok(Command::Sync),
         [flag] if flag == "--version" || flag == "-V" => Ok(Command::Version),
         [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
@@ -86,9 +123,51 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         [thread, delete] if thread == "thread" && delete == "delete" => {
             Err(UsageError::new("usage: any thread delete <id>"))
         }
+        [thread, retry, id] if thread == "thread" && retry == "retry" => {
+            Ok(Command::ThreadRetry { id: id.clone() })
+        }
+        [thread, retry] if thread == "thread" && retry == "retry" => {
+            Err(UsageError::new("usage: any thread retry <id>"))
+        }
         [other, ..] => Err(UsageError::new(format!(
             "unknown command `{other}`; try `any --help`"
         ))),
+    }
+}
+
+const AUTH_USAGE: &str = "usage: any auth <leader-url> --device <id> --key <key>";
+
+fn parse_auth(rest: &[String]) -> Result<Command, UsageError> {
+    let mut leader = None;
+    let mut device = None;
+    let mut key = None;
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        let slot = match arg.as_str() {
+            "--device" => &mut device,
+            "--key" => &mut key,
+            other if leader.is_none() && !other.starts_with("--") => {
+                leader = Some(other.to_owned());
+                continue;
+            }
+            other => {
+                return Err(UsageError::new(format!(
+                    "unknown argument `{other}`; {AUTH_USAGE}"
+                )));
+            }
+        };
+        let value = iter
+            .next()
+            .ok_or_else(|| UsageError::new(format!("{arg} needs a value")))?;
+        *slot = Some(value.clone());
+    }
+    match (leader, device, key) {
+        (Some(leader), Some(device), Some(key)) => Ok(Command::Auth {
+            leader,
+            device,
+            key,
+        }),
+        _ => Err(UsageError::new(AUTH_USAGE)),
     }
 }
 
@@ -170,12 +249,44 @@ mod tests {
         assert_eq!(parse(&args(&["stop"]))?, Command::Stop);
         assert_eq!(parse(&args(&["sync"]))?, Command::Sync);
         assert_eq!(
-            parse(&args(&["auth", "http://vps:7447"]))?,
+            parse(&args(&[
+                "auth",
+                "http://vps:7447",
+                "--device",
+                "d",
+                "--key",
+                "k"
+            ]))?,
             Command::Auth {
-                leader: "http://vps:7447".to_owned()
+                leader: "http://vps:7447".to_owned(),
+                device: "d".to_owned(),
+                key: "k".to_owned(),
             }
         );
         assert!(parse(&args(&["auth"])).is_err());
+        assert!(parse(&args(&["auth", "http://vps:7447"])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_leader_device_commands() -> Result<(), UsageError> {
+        assert_eq!(
+            parse(&args(&["leader", "device", "add", "laptop"]))?,
+            Command::LeaderDeviceAdd {
+                name: "laptop".to_owned()
+            }
+        );
+        assert_eq!(
+            parse(&args(&["leader", "device", "list"]))?,
+            Command::LeaderDeviceList
+        );
+        assert_eq!(
+            parse(&args(&["leader", "device", "remove", "abc"]))?,
+            Command::LeaderDeviceRemove {
+                id: "abc".to_owned()
+            }
+        );
+        assert!(parse(&args(&["leader", "device", "add"])).is_err());
         Ok(())
     }
 
