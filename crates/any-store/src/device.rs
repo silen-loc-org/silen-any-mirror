@@ -18,6 +18,15 @@ const DEVICE_SCHEMA_V3: &str = "
 ALTER TABLE device_names ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
 ";
 
+const DEVICE_SCHEMA_V4: &str = "
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL
+);
+";
+
 const DEVICE_SCHEMA_V1: &str = "
 CREATE TABLE threads (
     id TEXT PRIMARY KEY,
@@ -76,7 +85,12 @@ impl DeviceStore {
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
         migrate_steps(
             &conn,
-            &[DEVICE_SCHEMA_V1, DEVICE_SCHEMA_V2, DEVICE_SCHEMA_V3],
+            &[
+                DEVICE_SCHEMA_V1,
+                DEVICE_SCHEMA_V2,
+                DEVICE_SCHEMA_V3,
+                DEVICE_SCHEMA_V4,
+            ],
         )?;
         Ok(Self { conn })
     }
@@ -327,6 +341,40 @@ impl DeviceStore {
             &[PULL_CURSOR_KEY.into(), Value::Text(seq.to_string())],
         )?;
         Ok(())
+    }
+
+    /// Appends a message to a thread's conversation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the write fails.
+    pub fn append_message(
+        &self,
+        thread_id: &ThreadId,
+        role: &str,
+        content: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO messages (thread_id, role, content) VALUES (?1, ?2, ?3)",
+            &[thread_id.as_str().into(), role.into(), content.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the messages of a thread in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails.
+    pub fn messages(&self, thread_id: &ThreadId) -> Result<Vec<(String, String)>, StoreError> {
+        self.conn
+            .query(
+                "SELECT role, content FROM messages WHERE thread_id = ?1 ORDER BY id",
+                &[thread_id.as_str().into()],
+            )?
+            .iter()
+            .map(|row| Ok((row.text(0)?, row.text(1)?)))
+            .collect()
     }
 
     fn write_with_outbox(&self, thread: &Thread) -> Result<(), StoreError> {

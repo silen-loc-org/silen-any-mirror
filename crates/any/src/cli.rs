@@ -59,6 +59,13 @@ pub enum Command {
         /// Thread id.
         id: String,
     },
+    /// `any thread ask <id> <prompt...>`.
+    ThreadAsk {
+        /// Thread id.
+        id: String,
+        /// Prompt text.
+        prompt: String,
+    },
 }
 
 /// A command line that could not be parsed.
@@ -128,6 +135,19 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         }
         [thread, retry] if thread == "thread" && retry == "retry" => {
             Err(UsageError::new("usage: any thread retry <id>"))
+        }
+        [thread, ask, id, rest @ ..] if thread == "thread" && ask == "ask" => {
+            let prompt = rest.join(" ");
+            if prompt.trim().is_empty() {
+                return Err(UsageError::new("usage: any thread ask <id> <prompt>"));
+            }
+            Ok(Command::ThreadAsk {
+                id: id.clone(),
+                prompt,
+            })
+        }
+        [thread, ask] if thread == "thread" && ask == "ask" => {
+            Err(UsageError::new("usage: any thread ask <id> <prompt>"))
         }
         [other, ..] => Err(UsageError::new(format!(
             "unknown command `{other}`; try `any --help`"

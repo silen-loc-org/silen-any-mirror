@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use any_client::LocalClient;
 use any_config::{Config, write_device_key, write_leader};
-use any_core::{DeviceId, Thread, default_title, generate_key, is_key, sha256_hex};
+use any_core::{DeviceId, Thread, ThreadId, default_title, generate_key, is_key, sha256_hex};
 use any_service::{Service, acquire_lock, serve_leader, serve_local, spawn_sync_loop};
 use any_store::{DeviceStore, LeaderStore};
+use any_tls::https;
 
 use crate::cli::{Command, parse};
 use crate::tui;
@@ -136,8 +137,92 @@ pub fn execute(args: &[String], out: &mut impl Write) -> Result<(), Box<dyn Erro
             let thread = client.retry_thread(&id)?;
             writeln!(out, "retried {}", describe(&thread))?;
         }
+        Command::ThreadAsk { id, prompt } => {
+            ask_thread(&Config::load()?, &id, &prompt, out)?;
+        }
     }
     Ok(())
+}
+
+fn ask_thread(
+    config: &Config,
+    id: &str,
+    prompt: &str,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn Error>> {
+    let key = config
+        .opencode_api_key()
+        .ok_or("OPENCODE_API_KEY is not set")?
+        .to_owned();
+    let thread_id = ThreadId::parse(id).ok();
+    let store = DeviceStore::open(&config.database_path()).ok();
+    if let (Some(tid), Some(s)) = (thread_id.as_ref(), store.as_ref()) {
+        drop(s.append_message(tid, "user", prompt));
+    }
+    let escaped = escape(prompt);
+    let mut body = String::from(
+        "{\"model\":\"claude-haiku-5-5\",\"max_tokens\":1024,\"messages\":[{\"role\":\"user\",\"content\":\"",
+    );
+    body.push_str(&escaped);
+    body.push_str("\"}]}");
+    let auth = format!("Bearer {key}");
+    let header_refs = vec![
+        ("Authorization", auth.as_str()),
+        ("x-opencode-session", "any-thread"),
+        ("User-Agent", "any/0.1.0"),
+        ("Content-Type", "application/json"),
+    ];
+    let reply = https::post(
+        "opencode.ai",
+        "/inference/go/anthropic/v1/messages",
+        &body,
+        &header_refs,
+    )?;
+    let text = extract_text(&reply).unwrap_or_else(|| reply.clone());
+    if let (Some(tid), Some(s)) = (thread_id.as_ref(), store.as_ref()) {
+        drop(s.append_message(tid, "assistant", &text));
+    }
+    writeln!(out, "{text}")?;
+    Ok(())
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push('"'),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn extract_text(json: &str) -> Option<String> {
+    let marker = "\"text\":\"";
+    let start = json.find(marker)? + marker.len();
+    let rest = &json[start..];
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            break;
+        }
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                match next {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    other => out.push(other),
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
 }
 
 /// Returns a client for a running service, starting one in the background if needed.

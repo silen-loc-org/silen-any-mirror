@@ -12,6 +12,7 @@ dependencies = [
  "any-protocol",
  "any-service",
  "any-store",
+ "any-tls",
  "any-tty",
  "any-tui",
 ]

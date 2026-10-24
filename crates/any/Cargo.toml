@@ -13,6 +13,7 @@ any-core = { path = "../any-core" }
 any-protocol = { path = "../any-protocol" }
 any-service = { path = "../any-service" }
 any-store = { path = "../any-store" }
+any-tls = { path = "../any-tls" }
 any-tty = { path = "../any-tty" }
 any-tui = { path = "../any-tui" }
 
