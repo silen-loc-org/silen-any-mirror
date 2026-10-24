@@ -64,6 +64,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "any-tls"
+version = "0.1.0"
+
+[[package]]
 name = "any-tty"
 version = "0.1.0"
 

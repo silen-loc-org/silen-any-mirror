@@ -17,6 +17,7 @@ This repository is greenfield. Ask the user for the requirements before making l
 - Do not add crates. No `[dependencies]` or `[dev-dependencies]` entries, no `cargo add`, no vendored or copied third-party code.
 - If a task seems to need a crate (HTTP, JSON, async runtime, templating, crypto, logging, and so on), implement the smallest version you need with `std`, or ask the user first. Do not add a crate "temporarily".
 - Exception (owner-approved 2026-10-24): SQLite's C amalgamation is vendored in `crates/any-sqlite/vendor/` and compiled by its `build.rs` with the system `cc` and `ar`. No other C code may be vendored, and no other C library may be linked. Only `any-sqlite` and `any-tty` may contain FFI.
+- Exception (owner-approved 2026-10-24): BearSSL 0.6 is vendored in `crates/any-tls/vendor/` and compiled by its `build.rs` with the system `cc` and `ar`. It is the only TLS library. Only `any-tls` may contain FFI for it. The trust store is the system CA bundle read at runtime, never vendored.
 
 ## Unsafe code
 
