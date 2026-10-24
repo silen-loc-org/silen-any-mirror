@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>any — TUI mockup (threads)</title>
+<style>
+  body { margin: 0; background: #1b1b1b; color: #d6d6d6; font-family: monospace; }
+  .term { white-space: pre; padding: 16px; line-height: 1.35; font-size: 14px; }
+  .sel { background: #3a3a55; color: #fff; }
+  .dim { color: #7a7a7a; }
+  .ok { color: #7fd17f; }
+  .warn { color: #e0b070; }
+</style>
+</head>
+<body>
+<div class="term"><span class="ok">any</span>  <span class="dim">leader: vps-1  ●synced 2s ago   device: laptop</span>
+┌─ repositories ─────────────┬─ thread: fix-login-redirect ──────────────────────────────┐
+│ <span class="sel"> ▸ twig/web-app          3 </span>│ clone  ~/.local/share/any/clones/web-app/t-4f2a          │
+│   twig/api                 1 │ status <span class="ok">running</span>   model <span class="dim">(default)</span>                     │
+│   personal/notes           0 │                                                           │
+│                            │ <span class="dim">you</span>   The login redirect loops after SSO.           │
+│ + new thread               │ <span class="dim">agent</span> Reading auth/callback.ts …                  │
+│                            │ <span class="dim">agent</span> Found a stale cookie check on line 42.      │
+│                            │ <span class="dim">tool</span>  edit auth/callback.ts  <span class="ok">+3 −1</span>            │
+│                            │                                                           │
+│                            │                                                           │
+└────────────────────────────┴───────────────────────────────────────────────────────────┘
+<span class="dim"> enter open  n new thread  d delete thread  / search  s sync now  q quit</span>
+</div>
+</body>
+</html>
