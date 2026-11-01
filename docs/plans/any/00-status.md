@@ -7,14 +7,15 @@
 
 ## Slices
 
-- [x] S1 — tracer bullet: cargo workspace, strict lints, `mise run check`, `any --version`
-- [x] S2 — vendored SQLite via build.rs; device store schema and thread round-trip
+- [x] S1 — tracer bullet: build system, tests, `mise run check`, `any --version`
+- [x] S2 — vendored SQLite via `build.zig`; device store schema and thread round-trip
 - [x] S3 — `any thread new|list|delete` with a fresh git clone per thread
 - [x] S4 — `any service` on a unix socket; `any` opens the TUI
 - [x] S5 — `any leader` + push/pull sync over TCP with `API_KEY`; background sync every 5 s
 - [x] S6 — TUI actions: new thread (`n`), delete with `y` confirmation (`d`), sync (`s`), auto refresh every 2 s
+- [x] S7 — Zig port: every module rewritten in Zig 0.17.0, vendored C compiled by `build.zig`, same database schemas, wire records, and commands; `mise run check` and `mise run e2e` pass
 
-Verified: `mise run check` (fmt, strict clippy, 22 test suites, including two-device sync over TCP) and `mise run e2e` (leader plus two devices on localhost, through the real binary).
+Verified: `mise run check` (`zig fmt --check`, build, 46 tests) and `mise run e2e` (leader plus two devices on localhost, through the real binary, including the TUI in a pty).
 
 ## Deviations from the plan, recorded
 
@@ -46,5 +47,5 @@ Full list with options: `docs/plans/any/05-gaps.md`. Summary:
   - Thread deletion is one action (TUI or CLI).
   - Success metric: install `any`, authenticate to the VPS leader, reach a working thread in under 2 minutes with zero manual steps.
   - Owner said: implement without asking again. Do not stop for approvals.
-- Local path crates (`any-core`, `any-store`, ...) are the workspace's own code, not third-party crates. AGENTS.md's "no crates" rule still applies to everything else.
-- Unsafe is only allowed in `crates/any-sqlite` and `crates/any-tty`.
+- After the Zig port, the modules in `src/` are the program's own code. There are no Zig package dependencies.
+- Raw pointers and `extern` calls are allowed only in `src/sqlite.zig`, `src/tls.zig`, and `src/tty.zig`.

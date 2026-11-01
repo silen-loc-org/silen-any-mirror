@@ -5,7 +5,7 @@
 # that a revoked device is refused, and that the TUI draws in a real pseudo-terminal.
 set -euo pipefail
 
-ANY="${ANY_BIN:-$(cd "$(dirname "$0")/.." && pwd)/target/debug/any}"
+ANY="${ANY_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/bin/any}"
 PORT="${ANY_E2E_PORT:-17447}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/any-e2e.XXXXXX")"
 LEADER_PID=""
