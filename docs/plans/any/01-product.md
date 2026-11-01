@@ -29,7 +29,7 @@ Introducing `any`: one command that opens your coding agent on every machine you
   - `OPENCODE_API_KEY`: the model API key the agent uses.
   - `TWIG_TOKEN`: the git host token used to clone repositories.
   - Every other env var gets a good default.
-- SQLite is the only storage and sync mechanism. The owner approved an exception: the SQLite C source is vendored into an internal crate. This overrides "no C libraries" and AGENTS.md's std-only and no-vendoring rules for SQLite only. The AGENTS.md amendment is recorded in Gate 2.
+- SQLite is the only storage and sync mechanism. The owner approved an exception: the SQLite C source is vendored and compiled by the project's build. This overrides "no C libraries" and AGENTS.md's std-only and no-vendoring rules for SQLite only. The AGENTS.md amendment is recorded in Gate 2.
 
 ## Screens
 

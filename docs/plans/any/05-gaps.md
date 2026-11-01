@@ -1,5 +1,7 @@
 # Known gaps: any
 
+> Paths in this document describe the original Rust layout. The Zig port has the same behavior in `src/*.zig`; `crates/any-sqlite` became `src/sqlite.zig` plus `vendor/src/sqlite3.c`, and `crates/any-tls` became `src/tls.zig` plus `vendor/bearssl-0.6/`.
+
 Recorded 2026-10-24 after the first implementation run. Each item lists the impact, the decision, and the status as of the latest run. Decisions are the owner's unless marked "picked".
 
 Status key: **Done** (in code and tested), **Partly** (done with a stated limit), **Open** (needs input or a build that is not done), **Blocked** (needs something outside the repo).
@@ -22,9 +24,9 @@ Status key: **Done** (in code and tested), **Partly** (done with a stated limit)
   - Client requirements from the Go docs: a non-generic User-Agent (for example `any/<version>`) and a stable `x-opencode-session` header per conversation.
   - HTTPS: vendor **BearSSL** as a second C exception, same pattern as SQLite. AGENTS.md must be amended before the code lands.
   - CA trust store: read the system bundle at runtime (for example `/etc/ssl/certs/ca-certificates.crt`).
-- **Status:** BearSSL 0.6 is vendored in `crates/any-tls/` and compiles with the pinned clang. AGENTS.md is amended. The crate has no FFI yet.
-- **Not done:** the TLS client (FFI bindings, trust-anchor loading from the system CA bundle, handshake, application I/O), the JSON encoder/decoder for the Messages API, the conversation storage in SQLite, the `bash` tool, and the agent loop. This is the remaining work for A2 and needs a dedicated, careful implementation session.
-- **Next:** (1) amend AGENTS.md for BearSSL, (2) vendor it under `crates/any-tls/vendor/` with a `build.rs` that uses only `CC` and `AR`, (3) a TLS client over `TcpStream`, (4) minimal JSON for the Messages API, (5) the agent loop with a `bash` tool, stored in SQLite, (6) a CLI command to ask a thread a question.
+- **Status:** Done in the Zig port. BearSSL 0.6 is vendored in `vendor/bearssl-0.6/`, `build.zig` compiles it, `src/tls.zig` loads the system CA bundle, and `any thread ask` stores messages and calls the Messages API. The `bash` tool and a multi-turn agent loop are still not built.
+- **Not done:** the `bash` tool and a multi-turn agent loop. The TLS client (FFI bindings, trust-anchor loading from the system CA bundle, handshake, application I/O), the minimal JSON request, the conversation storage in SQLite, and `any thread ask` are in the Zig port.
+- **Next:** build the `bash` tool inside the thread's clone and a multi-turn loop around the stored messages.
 - **Open choices (picked, confirm later):** how the agent is started (CLI `any thread ask <id> <prompt>`), and whether bash edits are committed in the clone (not committed; the owner reviews).
 
 ### A3. `TWIG_TOKEN` is untested against the real git host — Blocked

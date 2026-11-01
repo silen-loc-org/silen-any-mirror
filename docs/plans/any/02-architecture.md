@@ -4,13 +4,14 @@
 
 Greenfield. This is the first code in the repository. Layout:
 
-- One cargo workspace, std-only Rust, no crates. AGENTS.md is amended for one exception: SQLite C source is vendored (`crates/any-sqlite/vendor/`).
-- Unsafe code lives only in `any-sqlite` (SQLite FFI) and `any-tty` (termios FFI). Every other crate has `#![forbid(unsafe_code)]`.
+- One Zig 0.17 project, `build.zig`, std-only Zig. AGENTS.md allows two C exceptions: SQLite (`vendor/src/sqlite3.c`) and BearSSL (`vendor/bearssl-0.6/`), both compiled by `build.zig`.
+- Raw pointers and `extern` calls live only in `src/sqlite.zig`, `src/tls.zig`, and `src/tty.zig`. Every other module stays in ordinary Zig.
 - `any` is the only binary. It runs as a client (default: ensure the service is up, then open the TUI), as the local service (`any service`), or as the leader (`any leader`).
+- The Zig rewrite replaced the former Rust workspace. The endpoints, database schemas, and wire records are unchanged.
 
 ## Endpoints
 
-Two transports, one HTTP/1.1 router (`any-protocol`):
+Two transports, one HTTP/1.1 router (`src/protocol.zig`):
 
 - Local service, unix socket `$ANY_HOME/any.sock`:
   - `GET /v1/threads`: list threads.
