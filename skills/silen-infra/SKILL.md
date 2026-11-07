@@ -1,6 +1,6 @@
 ---
 name: silen-infra
-description: "Work in silen's infrastructure: Twig (self-hosted Git and pull requests), Ino (release and Once deployment), and Info (Infomaniak DNS for silenlocatelli.ch and hodis.ch). Use when creating a pull request, releasing or deploying an app, adding a subdomain, or checking Rust, Zig, or JavaScript quality before a PR."
+description: "Work in silen's infrastructure: Twig (self-hosted Git and pull requests), Ino (release and Once deployment), and Info (Infomaniak DNS for silenlocatelli.ch and hodis.ch)."
 ---
 
 # silen infra
@@ -25,6 +25,27 @@ when they are stricter. The `any` CLI installs this file at
 Repository paths on Twig are `{namespace}/{repo}`, for example `silen/info` or
 `twig/ino`. HTTPS clones accept an optional `.git` suffix:
 `https://twig.silenlocatelli.ch/silen/info.git`.
+
+## Preferred project setup
+
+When starting a project or reshaping an existing one, default to this shape:
+
+- **Server-rendered UI first.** If the project has a server, render HTML on the
+  server and use **HTMX 4** for interaction. Add small vanilla JavaScript only
+  for what HTMX cannot do cleanly.
+- **Vendor every asset.** CSS, HTMX, fonts, and any JavaScript library are
+  checked into the repository and served by the app itself. No CDNs, no remote
+  imports, and no runtime downloads.
+- **A self-served pure JavaScript frontend is acceptable** when the app is
+  genuinely client-side. Serve the JS and CSS from the repository, and vendor
+  only libraries that are sensible for the task.
+- **No unused vendor code.** Vendor only the files and features actually used;
+  remove dead JavaScript and unused library files. Do not ship a whole library
+  for one helper.
+- **Keep vendored code intact.** Keep each library's license file next to it and
+  do not rewrite vendored sources; adapt your own code around them.
+- **Degrade gracefully.** Prefer progressive enhancement: core reading and
+  navigation should still work if JavaScript fails.
 
 ## Twig: branches, pull requests, CI
 
@@ -401,7 +422,7 @@ Naming and address facts:
 Run the repository's own task first. It is the contract:
 
 ```sh
-mise run check    # or: mise run verify / mise run ci
+mise run verify
 ```
 
 Then check the language-specific baseline below. A change that skips the repo's
@@ -472,10 +493,12 @@ bundler, no npm build step, and vendored libraries are left untouched.
 - Handle rejected promises; do not leave a floating async call without a
   `catch`.
 - If a repository does have `package.json`, run its own formatter, linter,
-  typecheck, and tests (`mise run check` first), and ask before adding a
+  typecheck, and tests (`mise run verify` first), and ask before adding a
   dependency.
-- With no tooling, at minimum run `node --check <file>` for syntax and exercise
-  the page in a browser.
+- Use **Bun**, not Node, for JavaScript tooling: `bun install`, `bun run`, and
+  `bun test`. Do not use `node` or `npm` to run or check project code.
+- With no tooling, at minimum run `bun build --no-bundle <file>` for syntax and
+  exercise the page in a browser.
 
 ### Universal change hygiene
 
