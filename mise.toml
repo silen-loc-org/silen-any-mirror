@@ -5,8 +5,6 @@ zig = "0.17.0"
 # Put the built binary (and a user install) on PATH for every mise-activated
 # shell and task, so `mise run install` is immediately usable as plain `any`.
 _.path = ["{{config_root}}/zig-out/bin", "~/.local/bin"]
-# Load secrets from the local .env file (TWIG_TOKEN, OPENCODE_API_KEY, ...).
-_.file = ".env"
 
 [tasks.fmt]
 description = "Format the source tree"
@@ -40,8 +38,3 @@ run = "zig build run --"
 description = "Build and install the any binary into ~/.local/bin (on the mise PATH)"
 depends = ["build"]
 run = "install -Dm755 zig-out/bin/any \"$HOME/.local/bin/any\""
-
-[tasks.e2e]
-description = "Two devices and a leader on localhost: sync, ownership, delete"
-depends = ["build"]
-run = "scripts/e2e-sync.sh"
