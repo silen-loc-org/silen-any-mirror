@@ -1,66 +1,29 @@
 const std = @import("std");
 
-const bearssl_sources: []const []const u8 = blk: {
-    @setEvalBranchQuota(20_000);
-    var list: []const []const u8 = &.{};
-    var lines = std.mem.splitScalar(u8, @embedFile("vendor/bearssl-sources.txt"), '\n');
-    while (lines.next()) |line| {
-        const name = std.mem.trim(u8, line, " \r");
-        if (name.len != 0) list = list ++ &[_][]const u8{name};
-    }
-    break :blk list;
-};
+const manifest = @embedFile("build.zig.zon");
 
-const sqlite_flags: []const []const u8 = &.{
-    "-fno-sanitize=undefined",
-    "-DSQLITE_THREADSAFE=1",
-    "-DSQLITE_OMIT_LOAD_EXTENSION",
-    "-DSQLITE_DQS=0",
-    "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
-    "-DSQLITE_DEFAULT_MEMSTATUS=0",
-};
-
-/// Adds the vendored C libraries (SQLite and BearSSL) and the BearSSL shim.
-fn addVendoredC(b: *std.Build, module: *std.Build.Module) void {
-    module.link_libc = true;
-    module.addIncludePath(b.path("vendor/src"));
-    module.addIncludePath(b.path("vendor/bearssl-0.6/inc"));
-    module.addIncludePath(b.path("vendor/bearssl-0.6/src"));
-    module.addCSourceFile(.{
-        .file = b.path("vendor/src/sqlite3.c"),
-        .flags = sqlite_flags,
-    });
-    module.addCSourceFiles(.{
-        .root = b.path("vendor/bearssl-0.6/src"),
-        .files = bearssl_sources,
-        .flags = &.{"-fno-sanitize=undefined"},
-    });
-    module.addCSourceFile(.{
-        .file = b.path("vendor/src/bearssl_shim.c"),
-        .flags = &.{"-fno-sanitize=undefined"},
-    });
+fn manifestVersion() []const u8 {
+    const marker = ".version = \"";
+    const start = std.mem.indexOf(u8, manifest, marker) orelse return "0.0.0";
+    const rest = manifest[start + marker.len ..];
+    const end = std.mem.indexOfScalar(u8, rest, '"') orelse return "0.0.0";
+    return rest[0..end];
 }
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+
+    const options = b.addOptions();
+    options.addOption([]const u8, "version", manifestVersion());
+    options.addOption([]const u8, "skill", @embedFile("skills/silen-infra/SKILL.md"));
+
     const root_module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
     });
-    addVendoredC(b, root_module);
-
-    const bearssl_c = b.addTranslateC(.{
-        .root_source_file = b.path("vendor/src/bearssl_all.h"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    bearssl_c.addIncludePath(b.path("vendor/bearssl-0.6/inc"));
-    bearssl_c.addIncludePath(b.path("vendor/bearssl-0.6/src"));
-    root_module.addImport("bearssl", bearssl_c.createModule());
+    root_module.addOptions("build_options", options);
 
     const exe = b.addExecutable(.{
         .name = "any",

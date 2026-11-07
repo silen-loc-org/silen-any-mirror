@@ -1,47 +1,60 @@
+//! `any` installs the silen-infra skill into the repository it is run in.
 const std = @import("std");
-
-pub const core = @import("core.zig");
-pub const config = @import("config.zig");
-pub const protocol = @import("protocol.zig");
-pub const sqlite = @import("sqlite.zig");
-pub const store = @import("store.zig");
-pub const workspace = @import("workspace.zig");
-pub const cli = @import("cli.zig");
-pub const tty = @import("tty.zig");
-pub const service = @import("service.zig");
-pub const client = @import("client.zig");
-pub const tui = @import("tui.zig");
-pub const tls = @import("tls.zig");
-pub const commands = @import("commands.zig");
-pub const net = @import("net.zig");
+const build_options = @import("build_options");
+const cli = @import("cli.zig");
+const install = @import("install.zig");
+const skill = @import("skill.zig");
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var stdout_buffer: [8192]u8 = undefined;
-    var file_writer = std.Io.File.Writer.init(.stdout(), init.io, &stdout_buffer);
-    const out = &file_writer.interface;
-    commands.execute(init.gpa, init.io, init.environ_map, args[1..], out) catch {
-        out.flush() catch {};
-        std.debug.print("any: {s}\n", .{commands.lastErrorMessage()});
+    run(arena, init.io, args[1..]) catch |err| {
+        if (err == error.Usage) {
+            std.debug.print("any: {s}\n\n{s}", .{ cli.lastErrorMessage(), cli.usage });
+        } else {
+            std.debug.print("any: {s}\n", .{@errorName(err)});
+        }
         std.process.exit(1);
     };
-    try out.flush();
+}
+
+fn run(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    args: []const [:0]const u8,
+) !void {
+    const action = try cli.parse(args);
+
+    switch (action) {
+        .help => try printOut(io, "{s}", .{cli.usage}),
+        .version => try printOut(io, "any {s}\n", .{build_options.version}),
+        .print => try printOut(io, "{s}", .{skill.full}),
+        .install => |options| {
+            const target = options.path orelse try install.defaultPath(allocator);
+            const outcome = try install.run(allocator, io, target, options);
+            switch (outcome) {
+                .created => try printOut(io, "created {s}\n", .{target}),
+                .appended => try printOut(io, "appended {s} to {s}\n", .{ skill.name, target }),
+                .replaced => try printOut(io, "replaced {s}\n", .{target}),
+                .unchanged => try printOut(io, "{s} is already installed at {s}\n", .{ skill.name, target }),
+                .absent => {
+                    try printOut(io, "{s} is not installed at {s}\n", .{ skill.name, target });
+                    std.process.exit(1);
+                },
+            }
+        },
+    }
+}
+
+fn printOut(io: std.Io, comptime format: []const u8, args: anytype) !void {
+    var buffer: [8192]u8 = undefined;
+    var file_writer = std.Io.File.Writer.init(.stdout(), io, &buffer);
+    try file_writer.interface.print(format, args);
+    try file_writer.interface.flush();
 }
 
 test {
-    _ = core;
-    _ = config;
-    _ = protocol;
-    _ = sqlite;
-    _ = store;
-    _ = workspace;
     _ = cli;
-    _ = tty;
-    _ = service;
-    _ = client;
-    _ = tui;
-    _ = tls;
-    _ = commands;
-    _ = net;
+    _ = install;
+    _ = skill;
 }

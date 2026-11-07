@@ -1,6 +1,6 @@
 .{
     .name = .any,
-    .version = "0.1.0",
+    .version = "0.2.0",
     .fingerprint = 0x64f3f7b489f7f74d,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{},
@@ -8,10 +8,9 @@
         "build.zig",
         "build.zig.zon",
         "src",
-        "vendor",
-        "scripts",
-        "docs",
+        "skills",
         "mise.toml",
+        "README.md",
         "AGENTS.md",
     },
 }
